@@ -1,6 +1,8 @@
 """Buyruq qatori.
 
     python -m futbol download                       # terma jamoalar + klub ligalari bazalari
+    python -m futbol update                         # top-5 liganing joriy mavsumi (har hafta)
+    python -m futbol update E1 N1 P1                # boshqa ligalar
     python -m futbol leagues                        # mavjud ligalar ro'yxati
 
     python -m futbol predict Uzbekistan Iran
@@ -137,9 +139,33 @@ def cmd_download(args):
         print(f"Terma jamoalar: {len(df)} ta o'yin ({df.date.min().date()} - {df.date.max().date()}) -> {path}")
     if args.what in ("all", "club"):
         path = data.download_club()
-        df = data.load_club(None, path)
+        df = data.load_club(None, path, fresh_dir=None)
         print(f"Klub ligalari: {len(df)} ta o'yin, {df.tournament.nunique()} ta liga "
               f"({df.date.min().date()} - {df.date.max().date()}) -> {path}")
+        print("\nJoriy mavsum (football-data.co.uk):")
+        update_seasons(data.TOP5)
+
+
+def update_seasons(leagues: list[str]) -> None:
+    season = data.current_season_code()
+    for code in leagues:
+        try:
+            path = data.download_season(code, season)
+        except ValueError as e:
+            print(f"  {e}")
+            continue
+        except Exception as e:  # tarmoq xatosi: qolgan ligalarni davom ettiramiz
+            print(f"  {code}: yuklab bo'lmadi ({e})")
+            continue
+        fresh = data.load_football_data([path])
+        last = fresh["date"].max().date() if len(fresh) else "-"
+        print(f"  {code} {data.LEAGUES.get(code, code)}: {len(fresh)} ta o'yin, oxirgisi {last}")
+
+
+def cmd_update(args):
+    leagues = expand_leagues(args.league) if args.league else data.TOP5
+    print(f"Joriy mavsum ({data.current_season_code()}) fayllari yuklanmoqda...")
+    update_seasons(leagues)
 
 
 def cmd_leagues(args):
@@ -264,6 +290,10 @@ def main(argv=None):
     p = sub.add_parser("download", help="ma'lumotlar bazasini yuklab olish")
     p.add_argument("what", nargs="?", choices=["all", "international", "club"], default="all")
     p.set_defaults(func=cmd_download)
+
+    p = sub.add_parser("update", help="joriy mavsum natijalarini yuklash (standart: top-5 liga)")
+    p.add_argument("league", nargs="*", metavar="KOD", help="liga kodlari, masalan E0 E1 yoki top5")
+    p.set_defaults(func=cmd_update)
 
     sub.add_parser("leagues", help="mavjud klub ligalari ro'yxati").set_defaults(func=cmd_leagues)
 

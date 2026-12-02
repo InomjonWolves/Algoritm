@@ -55,12 +55,43 @@ Keyingi qadamlar shu farqni qisqartirishga qaratilgan.
 
 ## O'rnatish va ishlatish
 
+### 1. Bir martalik sozlash
+
+1. **Python 3.10 yoki yangisini** o'rnating: [python.org/downloads](https://www.python.org/downloads/).
+   Windows'da o'rnatishda **"Add Python to PATH"** belgisini qo'ying.
+2. **Git** o'rnating: [git-scm.com](https://git-scm.com/downloads). Git bo'lmasa, GitHub sahifasidagi
+   **Code -> Download ZIP** tugmasi orqali yuklab, arxivni ochsangiz ham bo'ladi.
+3. Terminalni oching (Windows: "Command Prompt" yoki "PowerShell", Mac: "Terminal") va yozing:
+
 ```bash
+git clone https://github.com/InomjonWolves/Algoritm.git
+cd Algoritm
 pip install -r requirements.txt
-python -m futbol download          # terma jamoalar (~50 000 o'yin) va klub ligalari (~240 000 o'yin)
+python -m futbol download
 ```
 
-**Bitta o'yinni bashorat qilish.** Klub jamoalari uchun liga avtomatik topiladi:
+`download` buyrug'i terma jamoalar (~50 000 o'yin) va klub ligalari (~240 000 o'yin) bazalarini,
+hamda top-5 liganing joriy mavsum natijalarini yuklab oladi (internet kerak, ~50 MB).
+
+Mac yoki Linux'da `python` va `pip` ishlamasa, `python3` va `pip3` deb yozing.
+
+### 2. Har hafta (o'yinlardan oldin)
+
+```bash
+python -m futbol update               # top-5 liganing so'nggi natijalari
+python -m futbol update E1 N1 P1 T1   # boshqa ligalar kerak bo'lsa
+python -m futbol download international   # terma jamoalar bazasini yangilash
+```
+
+Asosiy klub bazasi har doim ham so'nggi haftalarni o'z ichiga olmaydi. `update` joriy mavsum
+natijalarini to'g'ridan-to'g'ri football-data.co.uk dan oladi. Bashorat chiqishidagi
+"ma'lumot ... gacha" qatoriga qarang: sana so'nggi turga yaqin bo'lishi kerak.
+
+### 3. Bashorat qilish
+
+Klub jamoalari uchun liga avtomatik topiladi. Jamoa nomlari ingliz tilida, football-data.co.uk
+dagidek yoziladi (masalan `"Man United"`, `"Nott'm Forest"`). Nom noto'g'ri bo'lsa, dastur
+o'xshash nomlarni taklif qiladi.
 
 ```bash
 python -m futbol predict Uzbekistan Iran            # Uzbekistan uyida

@@ -27,6 +27,15 @@ INTERNATIONAL_PATH = DATA_DIR / "international_results.csv"
 CLUB_URL = "https://raw.githubusercontent.com/xgabora/Club-Football-Match-Data-2000-2025/main/data/Matches.csv"
 CLUB_PATH = DATA_DIR / "club_matches.csv"
 
+# Joriy mavsum: football-data.co.uk har hafta yangilanadi. Yuklangan fayllar shu papkaga
+# tushadi va load_club ularni asosiy bazaga avtomatik qo'shadi.
+FRESH_DIR = DATA_DIR / "fresh"
+SEASON_URL = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
+SEASON_FILE_LEAGUES = [
+    "E0", "E1", "E2", "E3", "EC", "SP1", "SP2", "I1", "I2", "D1", "D2", "F1", "F2",
+    "N1", "P1", "B1", "T1", "G1", "SC0", "SC1", "SC2", "SC3",
+]
+
 LEAGUES = {
     "E0": "Angliya - Premier liga",
     "E1": "Angliya - Championship",
@@ -60,11 +69,32 @@ TOP5 = ["E0", "SP1", "I1", "D1", "F1"]
 STANDARD_COLUMNS = ["date", "home", "away", "hg", "ag", "neutral", "tournament"]
 
 
+def _fetch(url: str, path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        path.write_bytes(resp.read())
+    return path
+
+
 def download_international(path: Path = INTERNATIONAL_PATH) -> Path:
     """Terma jamoalar o'yinlari bazasini (1872 - hozir) yuklab oladi."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    urllib.request.urlretrieve(INTERNATIONAL_URL, path)
-    return path
+    return _fetch(INTERNATIONAL_URL, path)
+
+
+def current_season_code(today=None) -> str:
+    """Yevropa mavsumi kodi: 2026-yil dekabr -> "2627", 2027-yil mart -> "2627"."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today()
+    start = today.year if today.month >= 7 else today.year - 1
+    return f"{start % 100:02d}{(start + 1) % 100:02d}"
+
+
+def download_season(league: str, season: str | None = None, folder: Path = FRESH_DIR) -> Path:
+    """football-data.co.uk dan bitta liganing joriy (yoki berilgan) mavsum faylini yuklaydi."""
+    if league not in SEASON_FILE_LEAGUES:
+        raise ValueError(f"{league}: joriy mavsum fayli faqat shu ligalar uchun bor: {' '.join(SEASON_FILE_LEAGUES)}")
+    season = season or current_season_code()
+    return _fetch(SEASON_URL.format(season=season, league=league), folder / f"{league}_{season}.csv")
 
 
 def load_international(path: Path = INTERNATIONAL_PATH) -> pd.DataFrame:
@@ -87,15 +117,14 @@ def load_international(path: Path = INTERNATIONAL_PATH) -> pd.DataFrame:
 
 def download_club(path: Path = CLUB_PATH) -> Path:
     """Klub ligalari bazasini (~45 MB) yuklab oladi."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    urllib.request.urlretrieve(CLUB_URL, path)
-    return path
+    return _fetch(CLUB_URL, path)
 
 
-def load_club(leagues: list[str] | None = None, path: Path = CLUB_PATH) -> pd.DataFrame:
+def load_club(leagues: list[str] | None = None, path: Path = CLUB_PATH, fresh_dir: Path | None = FRESH_DIR) -> pd.DataFrame:
     """Klub o'yinlari bazasini o'qiydi. leagues: masalan ["E0", "SP1"]; None - hammasi.
 
     "tournament" ustunida liga kodi turadi, shuning uchun har bir liga alohida modellanadi.
+    fresh_dir dagi football-data.co.uk fayllari (joriy mavsum) bazaga qo'shiladi.
     """
     raw = pd.read_csv(path, low_memory=False)
     if leagues:
@@ -122,6 +151,15 @@ def load_club(leagues: list[str] | None = None, path: Path = CLUB_PATH) -> pd.Da
             "ast": raw["AwayTarget"],
         }
     )
+    fresh = sorted(fresh_dir.glob("*.csv")) if fresh_dir is not None and fresh_dir.exists() else []
+    if leagues:
+        fresh = [f for f in fresh if f.stem.split("_")[0] in leagues]
+    if fresh:
+        extra = load_football_data(fresh)
+        if len(extra):
+            # Ikkala manba ham football-data.co.uk, shuning uchun jamoa nomlari bir xil.
+            df = pd.concat([df, extra.drop(columns="result")], ignore_index=True)
+            df = df.drop_duplicates(["date", "home", "away"], keep="first")
     return _finish(df)
 
 
@@ -135,6 +173,8 @@ def load_football_data(paths: list[Path] | list[str]) -> pd.DataFrame:
     for p in paths:
         raw = pd.read_csv(p, encoding="latin-1")
         raw = raw.dropna(subset=["HomeTeam", "AwayTeam", "FTHG", "FTAG"])
+        if raw.empty:
+            continue
         df = pd.DataFrame(
             {
                 "date": pd.to_datetime(raw["Date"], dayfirst=True, format="mixed"),
@@ -155,6 +195,8 @@ def load_football_data(paths: list[Path] | list[str]) -> pd.DataFrame:
                 df["odds_h"], df["odds_d"], df["odds_a"] = (raw[c].values for c in cols)
                 break
         frames.append(df)
+    if not frames:
+        return _finish(pd.DataFrame(columns=STANDARD_COLUMNS).astype({"hg": int, "ag": int}))
     return _finish(pd.concat(frames, ignore_index=True))
 
 

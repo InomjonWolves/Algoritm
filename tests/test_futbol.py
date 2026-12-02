@@ -231,10 +231,41 @@ def test_load_club_csv(tmp_path):
         "E0,2024-08-17,,Ipswich,Liverpool,0,2,A,7,18,2,5,7.5,5.0,1.4\n"
         "E0,2024-08-18,,Arsenal,Wolves,,,,,,,,1.25,6.5,11.0\n"
     )
-    df = load_club(["E0"], path=csv)
+    df = load_club(["E0"], path=csv, fresh_dir=None)
     assert list(df["result"]) == ["H", "A"]  # natijasi yo'q o'yin tashlab yuboriladi
     assert set(df["tournament"]) == {"E0"}
     assert df["hst"].tolist() == [5, 2]
-    assert len(load_club(None, path=csv)) == 3
+    assert len(load_club(None, path=csv, fresh_dir=None)) == 3
     with pytest.raises(ValueError):
-        load_club(["XX"], path=csv)
+        load_club(["XX"], path=csv, fresh_dir=None)
+
+
+def test_load_club_merges_current_season_files(tmp_path):
+    base = tmp_path / "Matches.csv"
+    base.write_text(
+        "Division,MatchDate,MatchTime,HomeTeam,AwayTeam,FTHome,FTAway,FTResult,"
+        "HomeShots,AwayShots,HomeTarget,AwayTarget,OddHome,OddDraw,OddAway\n"
+        "E0,2026-08-22,,Arsenal,Wolves,2,0,H,15,6,7,2,1.25,6.5,11.0\n"
+        "SP1,2026-08-22,,Getafe,Sevilla,1,1,D,9,9,3,3,2.9,3.0,2.6\n"
+    )
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    (fresh / "E0_2627.csv").write_text(
+        "Div,Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,FTR,HS,AS,HST,AST,AvgH,AvgD,AvgA\n"
+        "E0,22/08/2026,15:00,Arsenal,Wolves,2,0,H,15,6,7,2,1.25,6.5,11.0\n"  # bazada bor
+        "E0,29/11/2026,15:00,Chelsea,Arsenal,1,3,A,10,14,3,8,2.6,3.4,2.7\n"  # yangi o'yin
+    )
+    (fresh / "SP1_2627.csv").write_text("Div,Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,FTR\n")  # bo'sh
+    df = load_club(["E0"], path=base, fresh_dir=fresh)
+    assert len(df) == 2
+    assert df["date"].max() == pd.Timestamp("2026-11-29")
+    assert df.iloc[-1]["result"] == "A" and df.iloc[-1]["hst"] == 3
+    assert len(load_club(None, path=base, fresh_dir=fresh)) == 3
+
+
+def test_current_season_code():
+    from futbol.data import current_season_code
+
+    assert current_season_code("2026-12-02") == "2627"
+    assert current_season_code("2027-03-15") == "2627"
+    assert current_season_code("2027-07-01") == "2728"
