@@ -8,6 +8,7 @@
     python -m futbol live                           # top-5 ligada bugungi o'yinlar, jonli hisob bilan
     python -m futbol live --league SP1 --watch 60   # har 60 soniyada yangilash
     python -m futbol live Sociedad "Real Madrid" --score 0-1 --minute 30   # hisobni qo'lda kiritish
+    python -m futbol live Sociedad "Real Madrid" --score 0-0 --minute 45 --xg 0.09-0.38 --red 0-0
 
     python -m futbol predict Uzbekistan Iran
     python -m futbol predict Spain Brazil --neutral
@@ -32,7 +33,7 @@ import pandas as pd
 
 import time
 
-from . import data, espn, live
+from . import apifootball, data, espn, live
 from .backtest import MODEL_NAMES, backtest_leagues, dc_for, default_schedule, elo_for, is_international, report, value_bets
 from .elo import OrderedLogit
 from .metrics import encode
@@ -258,12 +259,22 @@ def pct(q) -> str:
     return "  ".join(f"{x:6.1%}" for x in q)
 
 
-def show_live(home: str, away: str, p_pre: np.ndarray, total: float, minute: float, gh: int, ga: int, state: str) -> None:
+def show_live(home: str, away: str, p_pre: np.ndarray, total: float, minute: float, gh: int, ga: int, state: str,
+              xg: tuple | None = None, reds: tuple = (0, 0)) -> None:
     lh, la = live.implied_rates(p_pre, total)
     print(f"  {'':24}{'G`alaba':>8}{'Durang':>8}{'Mag`lub':>8}")
     print(f"  {'O`yin oldi bashorati':24}{pct(p_pre)}")
     if state == "pre":
         return
+    notes = []
+    if xg is not None and None not in xg and state == "in":
+        lh, la = live.adjust_for_xg(lh, la, minute, *xg)
+        notes.append(f"xG {xg[0]:.2f} - {xg[1]:.2f}")
+    if any(reds) and state == "in":
+        lh, la = live.adjust_for_red_cards(lh, la, *reds)
+        notes.append(f"qizil kartochka {reds[0]} - {reds[1]}")
+    if notes:
+        print(f"  Hisobga olindi: {', '.join(notes)}")
     r = live.inplay(lh, la, minute, gh, ga)
     label = "Yakuniy natija" if state == "post" else f"Hozir ({minute:.0f}', {gh}:{ga})"
     print(f"  {label:24}{pct(r['probs'])}")
@@ -290,9 +301,13 @@ def cmd_live(args):
     leagues = expand_leagues(args.league) if args.league else data.TOP5
     models = {}
     seen_live = False
+    use_api = not args.no_api and apifootball.available()
+    print("API-Football: " + ("ulandi (haqiqiy xG va qizil kartochkalar hisobga olinadi)" if use_api
+                              else "ishlatilmayapti, faqat ESPN (kalit: README'ga qarang)"))
     while True:
         print(f"\n=== {pd.Timestamp.now(tz='UTC'):%Y-%m-%d %H:%M} UTC ===", flush=True)
         shown = live_now = 0
+        api_live = None  # shu aylanishda bir marta so'raladi, faqat jonli o'yin bo'lsa
         for league in leagues:
             if league not in espn.SLUGS:
                 print(f"{league}: ESPN'da bu liga uchun manzil yo'q")
@@ -326,15 +341,43 @@ def cmd_live(args):
                 unknown = [t for t in (home, away) if t not in teams_of(df)]
                 if unknown:
                     print(f"  ogohlantirish: {', '.join(unknown)} bazada yo'q, o'rtacha jamoa deb olindi")
-                show_live(row["home"], row["away"], p_pre, total, espn.match_minute(row), gh, ga, row["state"])
+                xg, reds = None, (0, 0)
+                if use_api and row["state"] == "in":
+                    if api_live is None:
+                        api_live = api_call(lambda: apifootball.live_fixtures(leagues), pd.DataFrame())
+                    xg, reds = api_details(api_live, league, row["home"], row["away"], budget=args.team is not None or live_now <= 3)
+                show_live(row["home"], row["away"], p_pre, total, espn.match_minute(row), gh, ga, row["state"], xg, reds)
                 shown += 1
         if not shown:
             print("Bugun tanlangan ligalarda (yoki shu jamoa uchun) o'yin yo'q.")
+        if use_api and apifootball.last_remaining is not None:
+            print(f"(API-Football: bugun qolgan so'rovlar {apifootball.last_remaining})")
         seen_live = seen_live or live_now > 0
         if not args.watch or not shown or (seen_live and not live_now):
             break  # kuzatuv rejimi: jonli o'yinlar tugagach to'xtaydi
         sys.stdout.flush()
         time.sleep(args.watch)
+
+
+def api_call(fn, default):
+    try:
+        return fn()
+    except Exception as e:
+        print(f"  API-Football xatosi: {e}")
+        return default
+
+
+def api_details(api_live: pd.DataFrame, league: str, espn_home: str, espn_away: str, budget: bool):
+    """API-Football'dan shu o'yinning xG va qizil kartochkalarini topadi."""
+    if api_live is None or api_live.empty:
+        return None, (0, 0)
+    m = apifootball.find_fixture(api_live[api_live["league"] == league], espn_home, espn_away)
+    if m is None:
+        return None, (0, 0)
+    reds = (int(m["red_h"]), int(m["red_a"]))
+    if not budget:  # kunlik limitni tejash: ko'p jonli o'yin bo'lsa, xG faqat --team bilan so'raladi
+        return None, reds
+    return api_call(lambda: apifootball.fixture_xg(int(m["fixture_id"])), None), reds
 
 
 def refresh_and_fit(league: str):
@@ -375,8 +418,15 @@ def live_manual(args):
     elo, calib, dc = fit_models(df)
     p_pre = 0.5 * calib.predict(elo.diff(home, away, args.neutral))[0] + 0.5 * dc.predict_one(home, away, args.neutral)
     total = sum(dc.expected_goals(home, away, args.neutral))
+    xg = None
+    if args.xg:
+        try:
+            xg = tuple(float(x) for x in args.xg.replace(":", "-").split("-"))
+        except ValueError:
+            sys.exit("xG ni 0.4-1.1 ko'rinishida yozing.")
+    reds = tuple(int(x) for x in args.red.replace(":", "-").split("-")) if args.red else (0, 0)
     print(f"\n{home} {gh}:{ga} {away}  ({args.minute:.0f}-daqiqa; model ma'lumoti {df['date'].max().date()} gacha)")
-    show_live(home, away, p_pre, total, args.minute, gh, ga, "in")
+    show_live(home, away, p_pre, total, args.minute, gh, ga, "in", xg, reds)
 
 
 def cmd_ratings(args):
@@ -456,6 +506,9 @@ def main(argv=None):
     p.add_argument("--neutral", action="store_true")
     p.add_argument("--watch", type=int, metavar="SONIYA", help="har N soniyada yangilash; jonli o'yinlar tugagach to'xtaydi")
     p.add_argument("--team", help="faqat shu jamoa ishtirok etgan o'yin (nomning bir qismi)")
+    p.add_argument("--xg", help="qo'lda rejim: shu paytgacha xG, masalan 0.4-1.1")
+    p.add_argument("--red", help="qo'lda rejim: qizil kartochkalar, masalan 0-1")
+    p.add_argument("--no-api", action="store_true", help="API-Football'ni ishlatmaslik")
     add_source(p)
     p.set_defaults(func=cmd_live)
 

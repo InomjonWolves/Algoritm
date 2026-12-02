@@ -359,3 +359,48 @@ def test_add_new_matches_tolerates_date_shift_and_unifies_names():
     merged = add_new_matches(base, unify_names(extra, reference=base))
     assert len(merged) == 3  # 17-avgustdagi o'yin bazada 16-avgust sanasi bilan bor
     assert set(merged["home"]) | set(merged["away"]) == {"Nottm Forest", "Arsenal"}
+
+
+# ---------------------------------------------------------- api-football
+def test_live_xg_and_red_card_adjustments():
+    from futbol import live
+
+    lh, la = 1.0, 1.8
+    # Kutilganidan kam imkoniyat yaratgan jamoaning tezligi pasayadi, lekin o'yin oldi baho ustun qoladi.
+    h2, a2 = live.adjust_for_xg(lh, la, 45, 0.09, 0.38)
+    assert h2 < lh and a2 < la and a2 > 0.8 * la
+    assert live.adjust_for_xg(lh, la, 45, lh * 45 / 95, la * 45 / 95) == pytest.approx((lh, la))
+    assert live.adjust_for_red_cards(lh, la, 0, 1) == pytest.approx((lh * 1.3, la * 0.7))
+    assert live.adjust_for_red_cards(lh, la, 1, 1) == (lh, la)
+
+
+def api_fixture(fid, home, away, gh, ag, elapsed, events=()):
+    return {
+        "fixture": {"id": fid, "status": {"short": "2H", "elapsed": elapsed, "extra": None}},
+        "league": {"id": 140, "season": 2026},
+        "teams": {"home": {"id": 1, "name": home}, "away": {"id": 2, "name": away}},
+        "goals": {"home": gh, "away": ag},
+        "events": list(events),
+    }
+
+
+def test_apifootball_parsing_and_matching():
+    from futbol import apifootball
+
+    red = {"type": "Card", "detail": "Red Card", "team": {"id": 2}}
+    yellow = {"type": "Card", "detail": "Yellow Card", "team": {"id": 1}}
+    live_df = apifootball.parse_live(
+        [api_fixture(10, "Real Sociedad", "Real Madrid", 0, 1, 60, [red, yellow]),
+         api_fixture(11, "Barcelona", "Atletico Madrid", 2, 2, 55)]
+    )
+    assert live_df.loc[0, ["red_h", "red_a"]].tolist() == [0, 1]
+    assert live_df.loc[0, "minute"] == 60
+    live_df["league"] = "SP1"
+    assert apifootball.find_fixture(live_df, "Real Sociedad", "Real Madrid")["fixture_id"] == 10
+    assert apifootball.find_fixture(live_df, "Barcelona", "Atlético Madrid")["fixture_id"] == 11
+    assert apifootball.find_fixture(live_df, "Getafe", "Sevilla") is None
+
+    stats = [{"statistics": [{"type": "expected_goals", "value": "0.09"}]},
+             {"statistics": [{"type": "expected_goals", "value": "0.38"}]}]
+    assert apifootball.parse_xg(stats) == (0.09, 0.38)
+    assert apifootball.parse_xg([{"statistics": []}, {"statistics": []}]) == (None, None)

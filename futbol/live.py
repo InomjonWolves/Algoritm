@@ -4,8 +4,12 @@ G'oya: o'yin boshida model har bir jamoa 90+ daqiqada nechta gol urishini kutadi
 O'yin ketayotganda qolgan vaqtga mos ulushi qoladi: qolgan gollar ~ Poisson(lambda * qolgan_ulush).
 Yakuniy hisob = joriy hisob + qolgan gollar.
 
-Soddalashtirishlar (keyinchalik yaxshilash mumkin): qizil kartochkalar, jamoaning hisobga qarab
-o'yin uslubini o'zgartirishi va o'yin oxirida gollar ko'payishi hisobga olinmaydi.
+Qo'shimcha ma'lumot bo'lsa (API-Football), bashorat yangilanadi:
+* haqiqiy xG: jamoa shu o'yinda qancha imkoniyat yaratgani o'yin oldi bahosi bilan aralashtiriladi;
+* qizil kartochka: kamchilikda qolgan jamoaning gol urish tezligi kamayadi, raqibniki oshadi.
+
+Soddalashtirishlar: jamoaning hisobga qarab o'yin uslubini o'zgartirishi va o'yin oxirida
+gollar ko'payishi hisobga olinmaydi.
 """
 
 from __future__ import annotations
@@ -15,6 +19,10 @@ from scipy.optimize import least_squares
 from scipy.stats import poisson
 
 MATCH_MINUTES = 95.0  # 90 daqiqa + o'rtacha qo'shilgan vaqt
+PRIOR_MATCHES = 2.0  # o'yin oldi baho ~2 o'yinlik dalilga teng: 30 daqiqalik xG uni ozgina siljitadi
+# Qizil kartochka ta'siri: futbol statistikasi bo'yicha ilmiy ishlardagi taxminiy qiymatlar
+# (kamchilikdagi jamoa ~30% kam, raqibi ~30% ko'p gol uradi). Backtestda tekshirilmagan.
+RED_OWN, RED_OPP = 0.7, 1.3
 
 
 def hda(lh: float, la: float, gh: int = 0, ga: int = 0, max_goals: int = 12) -> tuple[np.ndarray, np.ndarray]:
@@ -43,6 +51,22 @@ def implied_rates(p: np.ndarray, total: float) -> tuple[float, float]:
     res = least_squares(resid, x0, bounds=(np.log(0.02), np.log(8.0)), xtol=1e-10, ftol=1e-10)
     lh, la = np.exp(res.x)
     return float(lh), float(la)
+
+
+def adjust_for_xg(lh: float, la: float, minute: float, xg_h: float, xg_a: float) -> tuple[float, float]:
+    """O'yin oldi gol tezligini shu o'yindagi haqiqiy xG bilan yangilaydi (90+ daqiqa uchun tezlik)."""
+    frac = min(max(minute, 1.0), MATCH_MINUTES) / MATCH_MINUTES
+    w = frac / (frac + PRIOR_MATCHES)
+    return (1 - w) * lh + w * xg_h / frac, (1 - w) * la + w * xg_a / frac
+
+
+def adjust_for_red_cards(lh: float, la: float, red_h: int, red_a: int) -> tuple[float, float]:
+    diff = red_h - red_a  # bir-birini qoplaydi: ikkala jamoada bittadan bo'lsa, ta'sir yo'q
+    if diff > 0:
+        return lh * RED_OWN**diff, la * RED_OPP**diff
+    if diff < 0:
+        return lh * RED_OPP**-diff, la * RED_OWN**-diff
+    return lh, la
 
 
 def inplay(lh: float, la: float, minute: float, gh: int, ga: int) -> dict:

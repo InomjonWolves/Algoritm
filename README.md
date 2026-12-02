@@ -141,8 +141,37 @@ Real Sociedad 0:0 Real Madrid  (JONLI, 14')
 
 Jonli model qanday ishlaydi: o'yin oldidan har bir jamoa nechta gol urishi kutiladi. O'yin
 ketayotganda shu kutilmaning qolgan vaqtga mos ulushi qoladi. Yakuniy hisob esa joriy hisobga
-qolgan vaqtdagi gollar qo'shilgani bo'ladi. Hozircha qizil kartochkalar va jamoaning hisobga
-qarab o'yin uslubini o'zgartirishi hisobga olinmaydi.
+qolgan vaqtdagi gollar qo'shilgani bo'ladi.
+
+#### API-Football: haqiqiy xG va qizil kartochkalar
+
+[API-Football](https://dashboard.api-football.com) kaliti bo'lsa (bepul: kuniga 100 so'rov),
+`live` jonli o'yinlarning **haqiqiy xG** va **qizil kartochkalarini** ham hisobga oladi:
+
+* xG: jamoa shu o'yinda qancha imkoniyat yaratgani o'yin oldi bahosi bilan aralashtiriladi
+  (o'yin oldi baho ~2 o'yinlik dalil deb olinadi, shuning uchun bir taym xG uni ozgina siljitadi);
+* qizil kartochka: kamchilikda qolgan jamoa ~30% kam, raqibi ~30% ko'p gol uradi deb olinadi
+  (ilmiy ishlardagi taxminiy qiymat, bizning backtestda hali tekshirilmagan).
+
+Kalitni chatga yoki kodga yozmang, muhit o'zgaruvchisiga yozing:
+
+```bash
+# Windows (PowerShell)
+$env:API_FOOTBALL_KEY="kalitingiz"
+# Mac / Linux
+export API_FOOTBALL_KEY="kalitingiz"
+
+python -m futbol live --league SP1 --team sociedad --watch 300
+```
+
+Bitta yangilanish 2 ta so'rov sarflaydi (jonli o'yinlar + tanlangan o'yin statistikasi).
+Shuning uchun `--watch` ni 300 soniyadan kam qilmang. Bepul tarif joriy mavsum taqvimini
+bermaydi, shuning uchun so'nggi natijalar ESPN'dan olinadi. Kalit bo'lmasa, `live` faqat
+ESPN bilan ishlaydi. xG ni qo'lda ham kiritish mumkin:
+
+```bash
+python -m futbol live Sociedad "Real Madrid" --score 0-0 --minute 45 --xg 0.09-0.38 --red 0-0
+```
 
 **Reyting jadvallari:**
 
@@ -224,7 +253,9 @@ Model qanchalik yaxshilanishi asosan **ma'lumot sifatiga** bog'liq.
 - [x] **Klub ligalari va bukmeker bilan solishtirish** (38 liga, pul tikish simulyatsiyasi)
 - [x] **Zarbalar statistikasi** Dixon-Coles modelida
 - [x] **Jonli ma'lumot va o'yin davomidagi bashorat** (ESPN)
-- [ ] **Jonli modelni boyitish:** qizil kartochkalar, o'yin oxirida gollar ko'payishi
+- [x] **Haqiqiy xG va qizil kartochkalar** jonli rejimda (API-Football)
+- [ ] **Jonli modelni tekshirish:** o'tgan o'yinlarning daqiqama-daqiqa ma'lumotida backtest,
+      o'yin oxirida gollar ko'payishini hisobga olish
 - [ ] **Haqiqiy xG ma'lumoti.** Zarba qayerdan va qanday berilganini hisobga oladi, oddiy
       zarbalar sonidan aniqroq (manbalar: Understat, FBref, StatsBomb Open Data)
 - [ ] **Tarkib va jarohatlar.** Asosiy o'yinchining yo'qligi ehtimollikni sezilarli o'zgartiradi
@@ -257,7 +288,8 @@ tikish uzoq muddatda zarar keltiradi.
 futbol/
   data.py       ma'lumot yuklash (terma jamoalar, klub ligalari, football-data.co.uk fayllari)
   espn.py       ESPN: so'nggi natijalar, jonli hisob, jamoa nomlarini moslash
-  live.py       o'yin davomidagi (jonli) ehtimolliklar
+  live.py       o'yin davomidagi (jonli) ehtimolliklar, xG va qizil kartochka tuzatmalari
+  apifootball.py  API-Football: jonli xG va kartochkalar
   elo.py        Elo reyting va tartiblangan logit
   poisson.py    Dixon-Coles modeli (gollar + zarbalar)
   backtest.py   walk-forward sinov, hisobot, pul tikish simulyatsiyasi
