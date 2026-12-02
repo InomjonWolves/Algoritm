@@ -269,3 +269,93 @@ def test_current_season_code():
     assert current_season_code("2026-12-02") == "2627"
     assert current_season_code("2027-03-15") == "2627"
     assert current_season_code("2027-07-01") == "2728"
+
+
+# ------------------------------------------------------------- live / espn
+def test_live_matches_prematch_at_kickoff_and_evolves():
+    from futbol import live
+
+    p = np.array([0.2, 0.25, 0.55])
+    lh, la = live.implied_rates(p, total=2.8)
+    assert live.inplay(lh, la, 0, 0, 0)["probs"] == pytest.approx(p, abs=1e-4)
+    draws = [live.inplay(lh, la, m, 0, 0)["probs"][1] for m in (0, 30, 60, 85)]
+    assert draws == sorted(draws)  # 0:0 da vaqt o'tgan sari durang ehtimoli oshadi
+    assert live.inplay(lh, la, 95, 1, 0)["probs"][0] == pytest.approx(1.0)
+    r = live.inplay(lh, la, 60, 0, 1)
+    assert r["probs"][2] > p[2]  # mehmon gol urgan bo'lsa, uning g'alabasi ehtimoli oshadi
+    assert r["next_goal"].sum() == pytest.approx(1.0)
+
+
+def espn_event(eid, date, home, away, hg, ag, state="post", clock=5400, period=2, detail="FT"):
+    team = lambda name, side, score, shots: {
+        "homeAway": side,
+        "team": {"displayName": name},
+        "score": str(score),
+        "statistics": [{"name": "totalShots", "displayValue": str(shots)}, {"name": "shotsOnTarget", "displayValue": "4"}],
+    }
+    return {
+        "id": eid,
+        "date": date,
+        "status": {"clock": clock, "period": period, "type": {"state": state, "completed": state == "post", "shortDetail": detail}},
+        "competitions": [{"competitors": [team(home, "home", hg, 12), team(away, "away", ag, 9)]}],
+    }
+
+
+def test_espn_parse_and_minute():
+    from futbol import espn
+
+    payload = {
+        "events": [
+            espn_event("1", "2026-12-02T18:00Z", "Real Sociedad", "Real Madrid", 0, 1, "in", 1830, 1, "31'"),
+            espn_event("2", "2026-11-29T20:00Z", "Real Madrid", "Alavés", 1, 2),
+        ]
+    }
+    df = espn.parse(payload)
+    assert list(df["state"]) == ["in", "post"]
+    assert df.loc[0, "date"] == pd.Timestamp("2026-12-02")
+    assert df.loc[1, "hs"] == 12 and df.loc[1, "ast"] == 4
+    assert espn.match_minute(df.loc[0]) == pytest.approx(30.5)
+    assert espn.match_minute(df.loc[1]) == 95.0
+    assert espn.key("Alavés") == "alaves"
+
+
+def test_espn_name_map_uses_shared_matches():
+    from futbol import espn
+
+    db = pd.DataFrame(
+        {
+            "date": pd.to_datetime(["2026-08-16", "2026-08-23", "2026-08-30", "2026-08-30"]),
+            "home": ["Sociedad", "Ath Bilbao", "Sociedad", "Alaves"],
+            "away": ["Ath Bilbao", "Sociedad", "Alaves", "Ath Bilbao"],
+            "hg": [2, 1, 3, 0],
+            "ag": [0, 1, 1, 0],
+        }
+    )
+    # ESPN sanalari UTC bo'yicha bir kun farq qilishi mumkin; nomlar umuman boshqacha.
+    es = pd.DataFrame(
+        {
+            "date": pd.to_datetime(["2026-08-16", "2026-08-24", "2026-08-30", "2026-08-30"]),
+            "home": ["Real Sociedad", "Athletic Club", "Real Sociedad", "Alavés"],
+            "away": ["Athletic Club", "Real Sociedad", "Alavés", "Athletic Club"],
+            "hg": [2, 1, 3, 0],
+            "ag": [0, 1, 1, 0],
+        }
+    )
+    m = espn.name_map(es, db)
+    assert m == {"Real Sociedad": "Sociedad", "Athletic Club": "Ath Bilbao", "Alavés": "Alaves"}
+
+
+def test_add_new_matches_tolerates_date_shift_and_unifies_names():
+    from futbol.data import add_new_matches, unify_names
+
+    base = pd.DataFrame(
+        {"date": pd.to_datetime(["2026-08-16", "2026-08-23"]), "home": ["Nottm Forest", "Arsenal"],
+         "away": ["Arsenal", "Nottm Forest"], "hg": [1, 2], "ag": [1, 0]}
+    )
+    extra = pd.DataFrame(
+        {"date": pd.to_datetime(["2026-08-17", "2026-11-29"]), "home": ["Nott'm Forest", "Arsenal"],
+         "away": ["Arsenal", "Nott'm Forest"], "hg": [1, 3], "ag": [1, 1]}
+    )
+    merged = add_new_matches(base, unify_names(extra, reference=base))
+    assert len(merged) == 3  # 17-avgustdagi o'yin bazada 16-avgust sanasi bilan bor
+    assert set(merged["home"]) | set(merged["away"]) == {"Nottm Forest", "Arsenal"}

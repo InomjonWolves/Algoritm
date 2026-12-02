@@ -84,7 +84,8 @@ python -m futbol download international   # terma jamoalar bazasini yangilash
 ```
 
 Asosiy klub bazasi har doim ham so'nggi haftalarni o'z ichiga olmaydi. `update` joriy mavsum
-natijalarini to'g'ridan-to'g'ri football-data.co.uk dan oladi. Bashorat chiqishidagi
+natijalarini ikki manbadan oladi: football-data.co.uk (natijalar, zarbalar, koeffitsiyentlar)
+va ESPN (natijalar va zarbalar, o'yindan bir necha soat o'tib yangilanadi). Bashorat chiqishidagi
 "ma'lumot ... gacha" qatoriga qarang: sana so'nggi turga yaqin bo'lishi kerak.
 
 ### 3. Bashorat qilish
@@ -117,6 +118,32 @@ Eng ehtimolli hisoblar: 2:0 (11.4%), 1:0 (11.1%), 1:1 (11.0%), 2:1 (9.8%), 3:0 (
 Adolatli koeffitsiyentlar (1 X 2): 1.55  4.72  6.95
 ```
 
+### 4. Jonli rejim (o'yin davomida)
+
+`live` buyrug'i ESPN'dan bugungi o'yinlarni, jonli hisob va daqiqani oladi. Avval ligadagi
+so'nggi natijalar bilan modelni yangilaydi, keyin har bir o'yin uchun o'yin oldi va hozirgi
+ehtimolliklarni ko'rsatadi:
+
+```bash
+python -m futbol live                                     # top-5 ligada bugungi o'yinlar
+python -m futbol live --league SP1 --team sociedad --watch 300   # har 5 daqiqada, o'yin tugaguncha
+python -m futbol live Sociedad "Real Madrid" --score 0-1 --minute 30   # hisobni qo'lda kiritish
+```
+
+```
+Real Sociedad 0:0 Real Madrid  (JONLI, 14')
+                           G`alaba  Durang Mag`lub
+  O`yin oldi bashorati     19.4%   22.8%   57.8%
+  Hozir (14', 0:0)         19.6%   25.6%   54.8%
+  Keyingi gol: Real Sociedad 31% | gol bo'lmaydi 9% | Real Madrid 59%
+  Qolgan vaqtda kutilayotgan gollar: 0.81 - 1.55
+```
+
+Jonli model qanday ishlaydi: o'yin oldidan har bir jamoa nechta gol urishi kutiladi. O'yin
+ketayotganda shu kutilmaning qolgan vaqtga mos ulushi qoladi. Yakuniy hisob esa joriy hisobga
+qolgan vaqtdagi gollar qo'shilgani bo'ladi. Hozircha qizil kartochkalar va jamoaning hisobga
+qarab o'yin uslubini o'zgartirishi hisobga olinmaydi.
+
 **Reyting jadvallari:**
 
 ```bash
@@ -139,6 +166,9 @@ python -m futbol backtest --league E0 E1 --start 2023-07-01 --save natijalar.csv
 * Klub ligalari: [xgabora/Club-Football-Match-Data-2000-2025](https://github.com/xgabora/Club-Football-Match-Data-2000-2025).
   Bu [football-data.co.uk](https://www.football-data.co.uk/data.php) natijalari, zarbalari
   va bukmeker koeffitsiyentlari bitta faylga yig'ilgan versiyasi.
+* Joriy mavsum va jonli hisob: football-data.co.uk (`update`) va ESPN'ning ochiq API'si
+  (`update`, `live`). ESPN va football-data jamoa nomlari har xil, ular ikkala manbada bor
+  o'yinlar (sana + hisob) bo'yicha avtomatik moslanadi.
 * football-data.co.uk saytidan o'zingiz yuklab olgan mavsum fayllari ham ishlaydi:
 
 ```bash
@@ -193,6 +223,8 @@ Model qanchalik yaxshilanishi asosan **ma'lumot sifatiga** bog'liq.
 - [x] Natijalar bazasi, Elo, Dixon-Coles, ansambl, backtest
 - [x] **Klub ligalari va bukmeker bilan solishtirish** (38 liga, pul tikish simulyatsiyasi)
 - [x] **Zarbalar statistikasi** Dixon-Coles modelida
+- [x] **Jonli ma'lumot va o'yin davomidagi bashorat** (ESPN)
+- [ ] **Jonli modelni boyitish:** qizil kartochkalar, o'yin oxirida gollar ko'payishi
 - [ ] **Haqiqiy xG ma'lumoti.** Zarba qayerdan va qanday berilganini hisobga oladi, oddiy
       zarbalar sonidan aniqroq (manbalar: Understat, FBref, StatsBomb Open Data)
 - [ ] **Tarkib va jarohatlar.** Asosiy o'yinchining yo'qligi ehtimollikni sezilarli o'zgartiradi
@@ -224,6 +256,8 @@ tikish uzoq muddatda zarar keltiradi.
 ```
 futbol/
   data.py       ma'lumot yuklash (terma jamoalar, klub ligalari, football-data.co.uk fayllari)
+  espn.py       ESPN: so'nggi natijalar, jonli hisob, jamoa nomlarini moslash
+  live.py       o'yin davomidagi (jonli) ehtimolliklar
   elo.py        Elo reyting va tartiblangan logit
   poisson.py    Dixon-Coles modeli (gollar + zarbalar)
   backtest.py   walk-forward sinov, hisobot, pul tikish simulyatsiyasi

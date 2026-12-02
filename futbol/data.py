@@ -10,6 +10,7 @@ hs, as_ (zarbalar), hst, ast (darvozaga zarbalar).
 
 from __future__ import annotations
 
+import re
 import urllib.request
 from pathlib import Path
 
@@ -120,11 +121,17 @@ def download_club(path: Path = CLUB_PATH) -> Path:
     return _fetch(CLUB_URL, path)
 
 
-def load_club(leagues: list[str] | None = None, path: Path = CLUB_PATH, fresh_dir: Path | None = FRESH_DIR) -> pd.DataFrame:
+def load_club(
+    leagues: list[str] | None = None,
+    path: Path = CLUB_PATH,
+    fresh_dir: Path | None = FRESH_DIR,
+    skip_espn: bool = False,
+) -> pd.DataFrame:
     """Klub o'yinlari bazasini o'qiydi. leagues: masalan ["E0", "SP1"]; None - hammasi.
 
     "tournament" ustunida liga kodi turadi, shuning uchun har bir liga alohida modellanadi.
-    fresh_dir dagi football-data.co.uk fayllari (joriy mavsum) bazaga qo'shiladi.
+    fresh_dir dagi football-data.co.uk va ESPN fayllari (joriy mavsum) bazaga qo'shiladi.
+    skip_espn=True: ESPN fayllarisiz (ESPN'dan qaysi sanadan boshlab yuklashni aniqlash uchun).
     """
     raw = pd.read_csv(path, low_memory=False)
     if leagues:
@@ -154,13 +161,46 @@ def load_club(leagues: list[str] | None = None, path: Path = CLUB_PATH, fresh_di
     fresh = sorted(fresh_dir.glob("*.csv")) if fresh_dir is not None and fresh_dir.exists() else []
     if leagues:
         fresh = [f for f in fresh if f.stem.split("_")[0] in leagues]
-    if fresh:
-        extra = load_football_data(fresh)
+    if skip_espn:
+        fresh = [f for f in fresh if not f.stem.endswith("_espn")]
+    # football-data.co.uk fayllari (koeffitsiyentlari bor) ESPN fayllaridan oldin qo'shiladi.
+    for f in sorted(fresh, key=lambda f: f.stem.endswith("_espn")):
+        extra = load_football_data([f])
         if len(extra):
-            # Ikkala manba ham football-data.co.uk, shuning uchun jamoa nomlari bir xil.
-            df = pd.concat([df, extra.drop(columns="result")], ignore_index=True)
-            df = df.drop_duplicates(["date", "home", "away"], keep="first")
-    return _finish(df)
+            df = add_new_matches(unify_names(df), unify_names(extra.drop(columns="result"), reference=df))
+    return _finish(unify_names(df))
+
+
+def _name_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+def unify_names(df: pd.DataFrame, reference: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Bir jamoaning har xil yozilishini birlashtiradi ("Nottm Forest" / "Nott'm Forest").
+
+    reference berilsa, nomlar o'sha jadvaldagi yozilishga keltiriladi; aks holda eng ko'p
+    uchraydigan yozilish tanlanadi.
+    """
+    src = df if reference is None else reference
+    names = pd.concat([src["home"], src["away"]])
+    best = {}
+    for name, _ in names.value_counts().items():
+        best.setdefault(_name_key(name), name)
+    fix = lambda t: best.get(_name_key(t), t)
+    return df.assign(home=df["home"].map(fix), away=df["away"].map(fix))
+
+
+def add_new_matches(df: pd.DataFrame, extra: pd.DataFrame, days: int = 3) -> pd.DataFrame:
+    """extra dagi o'yinlardan bazada yo'qlarini qo'shadi.
+
+    Bir o'yin ikki manbada sanasi bir-ikki kunga farq qilishi mumkin (vaqt mintaqasi), shuning
+    uchun bir xil uy/mehmon jufti +-days kun ichida bo'lsa - bu o'sha o'yin.
+    """
+    m = extra.reset_index().merge(df[["home", "away", "date"]], on=["home", "away"], how="left", suffixes=("", "_old"))
+    dup = (m["date"] - m["date_old"]).abs() <= pd.Timedelta(days=days)
+    seen = set(m.loc[dup, "index"])
+    new = extra.loc[[i for i in extra.index if i not in seen]]
+    return pd.concat([df, new], ignore_index=True) if len(new) else df
 
 
 def load_football_data(paths: list[Path] | list[str]) -> pd.DataFrame:

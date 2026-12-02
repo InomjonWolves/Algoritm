@@ -5,6 +5,10 @@
     python -m futbol update E1 N1 P1                # boshqa ligalar
     python -m futbol leagues                        # mavjud ligalar ro'yxati
 
+    python -m futbol live                           # top-5 ligada bugungi o'yinlar, jonli hisob bilan
+    python -m futbol live --league SP1 --watch 60   # har 60 soniyada yangilash
+    python -m futbol live Sociedad "Real Madrid" --score 0-1 --minute 30   # hisobni qo'lda kiritish
+
     python -m futbol predict Uzbekistan Iran
     python -m futbol predict Spain Brazil --neutral
     python -m futbol predict Arsenal Chelsea        # liga avtomatik topiladi
@@ -26,7 +30,9 @@ import sys
 import numpy as np
 import pandas as pd
 
-from . import data
+import time
+
+from . import data, espn, live
 from .backtest import MODEL_NAMES, backtest_leagues, dc_for, default_schedule, elo_for, is_international, report, value_bets
 from .elo import OrderedLogit
 from .metrics import encode
@@ -164,8 +170,12 @@ def update_seasons(leagues: list[str]) -> None:
 
 def cmd_update(args):
     leagues = expand_leagues(args.league) if args.league else data.TOP5
-    print(f"Joriy mavsum ({data.current_season_code()}) fayllari yuklanmoqda...")
+    print(f"Joriy mavsum ({data.current_season_code()}) natijalari yuklanmoqda...")
+    print("football-data.co.uk (natijalar, zarbalar, koeffitsiyentlar):")
     update_seasons(leagues)
+    print("ESPN (so'nggi natijalar va zarbalar):")
+    for league in leagues:
+        espn_update(league)
 
 
 def cmd_leagues(args):
@@ -244,6 +254,131 @@ def cmd_predict(args):
     print("Adolatli koeffitsiyentlar (1 X 2): " + "  ".join(f"{1 / q:.2f}" for q in p))
 
 
+def pct(q) -> str:
+    return "  ".join(f"{x:6.1%}" for x in q)
+
+
+def show_live(home: str, away: str, p_pre: np.ndarray, total: float, minute: float, gh: int, ga: int, state: str) -> None:
+    lh, la = live.implied_rates(p_pre, total)
+    print(f"  {'':24}{'G`alaba':>8}{'Durang':>8}{'Mag`lub':>8}")
+    print(f"  {'O`yin oldi bashorati':24}{pct(p_pre)}")
+    if state == "pre":
+        return
+    r = live.inplay(lh, la, minute, gh, ga)
+    label = "Yakuniy natija" if state == "post" else f"Hozir ({minute:.0f}', {gh}:{ga})"
+    print(f"  {label:24}{pct(r['probs'])}")
+    if state == "post":
+        return
+    ng = r["next_goal"]
+    print(f"  Keyingi gol: {home} {ng[0]:.0%} | gol bo'lmaydi {ng[1]:.0%} | {away} {ng[2]:.0%}")
+    print(f"  Qolgan vaqtda kutilayotgan gollar: {r['remaining_xg'][0]:.2f} - {r['remaining_xg'][1]:.2f}")
+    print("  Eng ehtimolli yakuniy hisoblar: " + ", ".join(f"{i}:{j} ({q:.0%})" for i, j, q in r["top_scores"]))
+
+
+def resolve_team(name: str, df: pd.DataFrame) -> str:
+    """Kichik-katta harf, apostrof va urg'ularga e'tibor bermay jamoa nomini topadi."""
+    teams = teams_of(df)
+    if name in teams:
+        return name
+    by_key = {espn.key(t): t for t in teams}
+    return by_key.get(espn.key(name), espn.ALIASES.get(name, name))
+
+
+def cmd_live(args):
+    if args.home:
+        return live_manual(args)
+    leagues = expand_leagues(args.league) if args.league else data.TOP5
+    models = {}
+    seen_live = False
+    while True:
+        print(f"\n=== {pd.Timestamp.now(tz='UTC'):%Y-%m-%d %H:%M} UTC ===", flush=True)
+        shown = live_now = 0
+        for league in leagues:
+            if league not in espn.SLUGS:
+                print(f"{league}: ESPN'da bu liga uchun manzil yo'q")
+                continue
+            try:
+                board = espn.scoreboard(league)
+            except Exception as e:
+                print(f"{league}: ESPN'ga ulanib bo'lmadi ({e})")
+                continue
+            if board.empty:
+                continue
+            if league not in models:
+                models[league] = refresh_and_fit(league)
+            df, elo, calib, dc, mapping = models[league]
+            print(f"\n{data.LEAGUES.get(league, league)} (model ma'lumoti {df['date'].max().date()} gacha)")
+            if args.team:
+                key = espn.key(args.team)
+                board = board[[key in espn.key(h) or key in espn.key(a) for h, a in zip(board["home"], board["away"])]]
+            for _, row in board.iterrows():
+                live_now += row["state"] == "in"
+                home = mapping.get(row["home"]) or resolve_team(row["home"], df)
+                away = mapping.get(row["away"]) or resolve_team(row["away"], df)
+                p_elo = calib.predict(elo.diff(home, away, row["neutral"]))[0]
+                p_pre = 0.5 * p_elo + 0.5 * dc.predict_one(home, away, row["neutral"])
+                total = sum(dc.expected_goals(home, away, row["neutral"]))
+                gh = 0 if pd.isna(row["hg"]) else int(row["hg"])
+                ga = 0 if pd.isna(row["ag"]) else int(row["ag"])
+                status = {"pre": f"boshlanadi {row['kickoff']:%H:%M} UTC", "in": f"JONLI, {row['detail']}", "post": "tugadi"}[row["state"]]
+                score = "-:-" if row["state"] == "pre" else f"{gh}:{ga}"
+                print(f"\n{row['home']} {score} {row['away']}  ({status})")
+                unknown = [t for t in (home, away) if t not in teams_of(df)]
+                if unknown:
+                    print(f"  ogohlantirish: {', '.join(unknown)} bazada yo'q, o'rtacha jamoa deb olindi")
+                show_live(row["home"], row["away"], p_pre, total, espn.match_minute(row), gh, ga, row["state"])
+                shown += 1
+        if not shown:
+            print("Bugun tanlangan ligalarda (yoki shu jamoa uchun) o'yin yo'q.")
+        seen_live = seen_live or live_now > 0
+        if not args.watch or not shown or (seen_live and not live_now):
+            break  # kuzatuv rejimi: jonli o'yinlar tugagach to'xtaydi
+        sys.stdout.flush()
+        time.sleep(args.watch)
+
+
+def refresh_and_fit(league: str):
+    """ESPN'dan so'nggi natijalarni yuklab, bazaga qo'shib, modellarni o'qitadi."""
+    mapping = espn_update(league)
+    df = load_club([league])
+    elo, calib, dc = fit_models(df)
+    return df, elo, calib, dc, mapping
+
+
+def espn_update(league: str) -> dict[str, str]:
+    """ESPN'dan liga natijalarini data/fresh ga yozadi. Qaytaradi: ESPN nomi -> baza nomi."""
+    if league not in espn.SLUGS:
+        return {}
+    ensure(data.CLUB_PATH, data.download_club, "Klub ligalari bazasi")
+    try:
+        base = data.load_club([league], skip_espn=True)
+        _, fresh, mapping = espn.update_league(league, base, data.FRESH_DIR)
+    except Exception as e:
+        print(f"  {league}: ESPN'dan yuklab bo'lmadi ({e})")
+        return {}
+    last = fresh["date"].max().date() if len(fresh) else "-"
+    print(f"  {league} {data.LEAGUES.get(league, league)}: ESPN'dan {len(fresh)} ta o'yin, oxirgisi {last}", flush=True)
+    return mapping
+
+
+def live_manual(args):
+    args.neutral = args.neutral or False
+    df = find_match_data(args)
+    home, away = resolve_team(args.home, df), resolve_team(args.away, df)
+    for team in (home, away):
+        if team not in teams_of(df):
+            sys.exit(f"'{team}' jamoasi topilmadi. O'xshashlari: {suggest(team, teams_of(df))}")
+    try:
+        gh, ga = (int(x) for x in args.score.replace(":", "-").split("-"))
+    except ValueError:
+        sys.exit("Hisobni 1-0 yoki 1:0 ko'rinishida yozing.")
+    elo, calib, dc = fit_models(df)
+    p_pre = 0.5 * calib.predict(elo.diff(home, away, args.neutral))[0] + 0.5 * dc.predict_one(home, away, args.neutral)
+    total = sum(dc.expected_goals(home, away, args.neutral))
+    print(f"\n{home} {gh}:{ga} {away}  ({args.minute:.0f}-daqiqa; model ma'lumoti {df['date'].max().date()} gacha)")
+    show_live(home, away, p_pre, total, args.minute, gh, ga, "in")
+
+
 def cmd_ratings(args):
     df = load(args)
     if not is_international(df) and df["tournament"].nunique() > 1:
@@ -312,6 +447,17 @@ def main(argv=None):
     p.add_argument("--neutral", action="store_true", help="neytral maydon")
     add_source(p)
     p.set_defaults(func=cmd_predict)
+
+    p = sub.add_parser("live", help="jonli o'yinlar: hisob va daqiqaga qarab ehtimolliklar")
+    p.add_argument("home", nargs="?", help="qo'lda rejim: uy jamoasi")
+    p.add_argument("away", nargs="?", help="qo'lda rejim: mehmon jamoa")
+    p.add_argument("--score", default="0-0", help="qo'lda rejim: joriy hisob, masalan 1-0")
+    p.add_argument("--minute", type=float, default=0.0, help="qo'lda rejim: o'yin daqiqasi")
+    p.add_argument("--neutral", action="store_true")
+    p.add_argument("--watch", type=int, metavar="SONIYA", help="har N soniyada yangilash; jonli o'yinlar tugagach to'xtaydi")
+    p.add_argument("--team", help="faqat shu jamoa ishtirok etgan o'yin (nomning bir qismi)")
+    add_source(p)
+    p.set_defaults(func=cmd_live)
 
     p = sub.add_parser("ratings", help="reyting jadvali (Elo, hujum, himoya)")
     p.add_argument("--top", type=int, default=20)
