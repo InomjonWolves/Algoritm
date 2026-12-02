@@ -1,14 +1,19 @@
 """Buyruq qatori.
 
-    python -m futbol download
-    python -m futbol backtest --start 2022-01-01
+    python -m futbol download                       # terma jamoalar + klub ligalari bazalari
+    python -m futbol leagues                        # mavjud ligalar ro'yxati
+
     python -m futbol predict Uzbekistan Iran
     python -m futbol predict Spain Brazil --neutral
-    python -m futbol ratings --top 20
+    python -m futbol predict Arsenal Chelsea        # liga avtomatik topiladi
+    python -m futbol ratings --league E0
+    python -m futbol ratings --top 20 --team Uzbekistan
 
-Klub ligasi uchun (football-data.co.uk CSV fayllari):
-    python -m futbol backtest --club data/E0_2223.csv data/E0_2324.csv data/E0_2425.csv --start 2024-08-01
-    python -m futbol predict Arsenal Chelsea --club data/E0_*.csv
+    python -m futbol backtest --start 2022-01-01                  # terma jamoalar
+    python -m futbol backtest --league top5 --start 2023-07-01    # klub ligalari, bukmeker bilan
+
+O'zingiz yuklab olgan football-data.co.uk CSV fayllari bilan:
+    python -m futbol backtest --files data/E0_2324.csv data/E0_2425.csv --start 2024-08-01
 """
 
 from __future__ import annotations
@@ -16,10 +21,11 @@ from __future__ import annotations
 import argparse
 import sys
 
+import numpy as np
 import pandas as pd
 
 from . import data
-from .backtest import backtest, dc_for, elo_for, report
+from .backtest import MODEL_NAMES, backtest_leagues, dc_for, default_schedule, elo_for, is_international, report, value_bets
 from .elo import OrderedLogit
 from .metrics import encode
 
@@ -27,31 +33,150 @@ pd.set_option("display.width", 120)
 pd.set_option("display.float_format", "{:.4f}".format)
 
 
-def load(args) -> pd.DataFrame:
-    if args.club:
-        return data.load_football_data(args.club)
-    if not data.INTERNATIONAL_PATH.exists():
-        print("Ma'lumot topilmadi, yuklab olinmoqda...")
-        data.download_international()
+# ---------------------------------------------------------------- loading
+def expand_leagues(codes: list[str]) -> list[str]:
+    out = []
+    for c in codes:
+        out.extend(data.TOP5 if c.lower() == "top5" else [c.upper()])
+    return out
+
+
+def ensure(path, downloader, what: str):
+    if not path.exists():
+        print(f"{what} topilmadi, yuklab olinmoqda...", flush=True)
+        downloader()
+
+
+def load_club(leagues: list[str] | None) -> pd.DataFrame:
+    ensure(data.CLUB_PATH, data.download_club, "Klub ligalari bazasi")
+    try:
+        return data.load_club(leagues)
+    except ValueError as e:
+        sys.exit(f"{e}. Ro'yxat: python -m futbol leagues")
+
+
+def load_international() -> pd.DataFrame:
+    ensure(data.INTERNATIONAL_PATH, data.download_international, "Terma jamoalar bazasi")
     return data.load_international()
 
 
+def load(args) -> pd.DataFrame:
+    if getattr(args, "files", None):
+        return data.load_football_data(args.files)
+    if getattr(args, "league", None):
+        return load_club(expand_leagues(args.league))
+    return load_international()
+
+
+def teams_of(df: pd.DataFrame) -> set[str]:
+    return set(df["home"]) | set(df["away"])
+
+
+def suggest(team: str, teams: set[str]) -> str:
+    key = team.lower()[:4]
+    close = sorted(t for t in teams if key in t.lower())[:10]
+    return ", ".join(close) or "-"
+
+
+def find_match_data(args) -> pd.DataFrame:
+    """predict uchun: ikkala jamoa o'ynaydigan musobaqa ma'lumotini topadi."""
+    if args.files or args.league:
+        df = load(args)
+        if not is_international(df) and df["tournament"].nunique() > 1:
+            df = league_of(df, args.home, args.away)
+            if df is None:
+                sys.exit("Ikkala jamoa so'nggi bir yilda bitta ligada o'ynamagan.")
+        return df
+
+    intl = load_international()
+    if {args.home, args.away} <= teams_of(intl):
+        return intl
+    club = load_club(None)
+    df = league_of(club, args.home, args.away)
+    if df is not None:
+        return df
+    for team in (args.home, args.away):
+        if team not in teams_of(intl) | teams_of(club):
+            sys.exit(f"'{team}' jamoasi topilmadi. O'xshashlari: {suggest(team, teams_of(intl) | teams_of(club))}")
+    sys.exit("Bu ikki jamoa so'nggi bir yilda bitta ligada o'ynamagan. --league bilan ligani ko'rsating.")
+
+
+def league_of(df: pd.DataFrame, home: str, away: str) -> pd.DataFrame | None:
+    """Ikkala jamoa so'nggi bir yilda o'ynagan liga (bir nechta bo'lsa - eng yangisi)."""
+    best, best_date = None, None
+    for league, part in df.groupby("tournament"):
+        recent = part[part["date"] >= part["date"].max() - pd.Timedelta(days=365)]
+        if {home, away} <= teams_of(recent) and (best_date is None or part["date"].max() > best_date):
+            best, best_date = league, part["date"].max()
+    return None if best is None else df[df["tournament"] == best].reset_index(drop=True)
+
+
+def fit_models(df: pd.DataFrame):
+    """Elo (butun tarix bo'yicha) va Dixon-Coles (so'nggi yillar bo'yicha) ni o'qitadi."""
+    _, years = default_schedule(df)
+    elo = elo_for(df)
+    diffs = elo.run(df)
+    recent = (df["date"] >= df["date"].max() - pd.Timedelta(days=int(365.25 * years))).to_numpy()
+    calib = OrderedLogit().fit(diffs[recent], encode(df["result"])[recent])
+    dc = dc_for(df).fit(df[recent], ref_date=df["date"].max())
+    return elo, calib, dc
+
+
+def league_title(df: pd.DataFrame) -> str:
+    if is_international(df):
+        return "Terma jamoalar"
+    code = df["tournament"].iloc[0]
+    return f"{data.LEAGUES.get(code, code)} ({code})"
+
+
+# --------------------------------------------------------------- commands
 def cmd_download(args):
-    path = data.download_international()
-    df = data.load_international(path)
-    print(f"{len(df)} ta o'yin saqlandi: {path}  ({df.date.min().date()} - {df.date.max().date()})")
+    if args.what in ("all", "international"):
+        path = data.download_international()
+        df = data.load_international(path)
+        print(f"Terma jamoalar: {len(df)} ta o'yin ({df.date.min().date()} - {df.date.max().date()}) -> {path}")
+    if args.what in ("all", "club"):
+        path = data.download_club()
+        df = data.load_club(None, path)
+        print(f"Klub ligalari: {len(df)} ta o'yin, {df.tournament.nunique()} ta liga "
+              f"({df.date.min().date()} - {df.date.max().date()}) -> {path}")
+
+
+def cmd_leagues(args):
+    df = load_club(None)
+    g = df.groupby("tournament").agg(n=("home", "size"), start=("date", "min"), end=("date", "max"))
+    print(f"{'kod':<6}{'liga':<34}{'o`yinlar':>9}   davr")
+    for code in sorted(g.index, key=lambda c: (c not in data.TOP5, c)):
+        r = g.loc[code]
+        print(f"{code:<6}{data.LEAGUES.get(code, code):<34}{r.n:>9}   {r.start.year}-{r.end.year}")
+    print("\n'top5' = " + " ".join(data.TOP5))
 
 
 def cmd_backtest(args):
     df = load(args)
-    print(f"Backtest: {args.start} dan, har {args.refit_days} kunda qayta o'qitish")
-    out = backtest(df, args.start, args.end, refit_days=args.refit_days, train_years=args.train_years)
+    print(f"Backtest: {args.start} dan ({league_title(df) if df['tournament'].nunique() == 1 or is_international(df) else 'ligalar: ' + ', '.join(sorted(df.tournament.unique()))})")
+    out = backtest_leagues(df, args.start, args.end, refit_days=args.refit_days, train_years=args.train_years)
+    if out.empty:
+        sys.exit("Bu davrda o'yinlar yo'q.")
     print("\nBarcha o'yinlar:")
     print(report(out).to_string())
-    if not args.club:
-        competitive = out["tournament"] != "Friendly"
+
+    if is_international(df):
         print("\nFaqat rasmiy o'yinlar (o'rtoqlik o'yinlarisiz):")
-        print(report(out, competitive).to_string())
+        print(report(out, out["tournament"] != "Friendly").to_string())
+    elif out["tournament"].nunique() > 1:
+        print("\nLigalar bo'yicha RPS (kichigi yaxshi):")
+        rows = {}
+        for code, part in out.groupby("tournament"):
+            r = report(part)["rps"]
+            rows[code] = {"liga": data.LEAGUES.get(code, code), "o'yinlar": len(part),
+                          "ansambl": r[MODEL_NAMES["ens"]], "bukmeker": r.get(MODEL_NAMES["book"], np.nan)}
+        print(pd.DataFrame(rows).T.to_string())
+
+    vb = value_bets(out)
+    if vb:
+        print(f"\nPul tikish simulyatsiyasi (model bukmekerdan 5%+ yuqori baho bergan natijalarga 1 birlik):"
+              f"\n  tikishlar: {vb['bets']}, yutgan: {vb['won']}, foyda: {vb['profit']:+.1f} birlik, ROI: {vb['roi']:+.1%}")
     print(
         "\naccuracy: kattasi yaxshi | log_loss, brier, rps: kichigi yaxshi"
         "\nModel bazaviydan sezilarli yaxshi bo'lishi kerak; bukmekerga yaqinlashish - yaxshi natija."
@@ -62,20 +187,13 @@ def cmd_backtest(args):
 
 
 def cmd_predict(args):
-    df = load(args)
-    teams = set(df["home"]) | set(df["away"])
+    df = find_match_data(args)
     for team in (args.home, args.away):
-        if team not in teams:
-            close = sorted(t for t in teams if team.lower()[:4] in t.lower())[:10]
-            sys.exit(f"'{team}' jamoasi topilmadi. O'xshashlari: {', '.join(close) or '-'}")
+        if team not in teams_of(df):
+            sys.exit(f"'{team}' jamoasi topilmadi. O'xshashlari: {suggest(team, teams_of(df))}")
 
-    elo = elo_for(df)
-    diffs = elo.run(df)
-    recent = (df["date"] >= df["date"].max() - pd.Timedelta(days=int(365.25 * 8))).to_numpy()
-    calib = OrderedLogit().fit(diffs[recent], encode(df["result"])[recent])
+    elo, calib, dc = fit_models(df)
     p_elo = calib.predict(elo.diff(args.home, args.away, args.neutral))[0]
-
-    dc = dc_for(df).fit(df[recent], ref_date=df["date"].max())
     p_dc = dc.predict_one(args.home, args.away, args.neutral)
     p = 0.5 * p_elo + 0.5 * p_dc
     lh, la = dc.expected_goals(args.home, args.away, args.neutral)
@@ -83,6 +201,7 @@ def cmd_predict(args):
 
     where = "neytral maydon" if args.neutral else f"{args.home} uyida"
     print(f"\n{args.home} - {args.away}  ({where})")
+    print(f"{league_title(df)}, ma'lumot {df['date'].max().date()} gacha")
     print(f"Elo reyting: {elo.ratings[args.home]:.0f} vs {elo.ratings[args.away]:.0f}")
     print(f"Kutilayotgan gollar (xG): {lh:.2f} - {la:.2f}\n")
     print(f"{'':28}{'G`alaba':>10}{'Durang':>10}{'Mag`lub.':>10}")
@@ -93,19 +212,39 @@ def cmd_predict(args):
 
     flat = sorted(((m[i, j], i, j) for i in range(6) for j in range(6)), reverse=True)[:5]
     print("Eng ehtimolli hisoblar: " + ", ".join(f"{i}:{j} ({q:.1%})" for q, i, j in flat))
-    print("Adolatli koeffitsiyentlar: " + "  ".join(f"{1 / q:.2f}" for q in p))
+    over25 = sum(m[i, j] for i in range(m.shape[0]) for j in range(m.shape[1]) if i + j > 2)
+    both = m[1:, 1:].sum()
+    print(f"2.5 dan ko'p gol: {over25:.1%}   Ikkala jamoa gol uradi: {both:.1%}")
+    print("Adolatli koeffitsiyentlar (1 X 2): " + "  ".join(f"{1 / q:.2f}" for q in p))
 
 
 def cmd_ratings(args):
     df = load(args)
-    elo = elo_for(df)
-    elo.run(df)
-    last_seen = pd.concat([df[["home", "date"]].set_axis(["team", "date"], axis=1), df[["away", "date"]].set_axis(["team", "date"], axis=1)])
-    active = set(last_seen[last_seen["date"] >= df["date"].max() - pd.Timedelta(days=730)]["team"])
-    table = elo.table(min_games=20)
+    if not is_international(df) and df["tournament"].nunique() > 1:
+        for _, part in df.groupby("tournament"):
+            print_ratings(part.reset_index(drop=True), args)
+            print()
+    else:
+        print_ratings(df, args)
+
+
+def print_ratings(df: pd.DataFrame, args):
+    elo, _, dc = fit_models(df)
+    window, min_games = (730, 20) if is_international(df) else (180, 0)
+    last_seen = pd.concat([df[["home", "date"]].set_axis(["team", "date"], axis=1),
+                           df[["away", "date"]].set_axis(["team", "date"], axis=1)])
+    active = set(last_seen[last_seen["date"] >= df["date"].max() - pd.Timedelta(days=window)]["team"])
+    table = elo.table(min_games=min_games)
     table = table[table.index.isin(active)]
+    strength = dc.ratings().set_index("team")
+
+    print(f"{league_title(df)} - ma'lumot {df['date'].max().date()} gacha")
+    print(f"{'':>4} {'jamoa':<28}{'Elo':>7}{'hujum':>8}{'himoya':>8}")
     for rank, (team, r) in enumerate(table.head(args.top).items(), 1):
-        print(f"{rank:>3}. {team:<28}{r:7.0f}")
+        att = strength["attack"].get(team, np.nan)
+        dfn = strength["defence"].get(team, np.nan)
+        print(f"{rank:>3}. {team:<28}{r:7.0f}{att:+8.2f}{dfn:+8.2f}")
+    print("hujum/himoya: o'rtacha jamoaga nisbatan (0 = o'rtacha, musbat = yaxshiroq)")
     if args.team:
         if args.team in table.index:
             pos = list(table.index).index(args.team) + 1
@@ -118,31 +257,36 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="futbol", description="Futbol natijalarini bashorat qilish")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    def add_club(p):
-        p.add_argument("--club", nargs="+", help="football-data.co.uk CSV fayllari (klub ligasi)")
+    def add_source(p):
+        p.add_argument("--league", nargs="+", metavar="KOD", help="klub ligasi kodlari, masalan E0 SP1 yoki top5")
+        p.add_argument("--files", nargs="+", metavar="CSV", help="football-data.co.uk CSV fayllari")
 
-    sub.add_parser("download", help="terma jamoalar bazasini yuklab olish").set_defaults(func=cmd_download)
+    p = sub.add_parser("download", help="ma'lumotlar bazasini yuklab olish")
+    p.add_argument("what", nargs="?", choices=["all", "international", "club"], default="all")
+    p.set_defaults(func=cmd_download)
+
+    sub.add_parser("leagues", help="mavjud klub ligalari ro'yxati").set_defaults(func=cmd_leagues)
 
     p = sub.add_parser("backtest", help="modelni o'tmish o'yinlarida sinash")
     p.add_argument("--start", default="2022-01-01")
     p.add_argument("--end")
-    p.add_argument("--refit-days", type=int, default=30)
-    p.add_argument("--train-years", type=float, default=8.0)
+    p.add_argument("--refit-days", type=int, help="necha kunda qayta o'qitish (standart: klub 7, terma 30)")
+    p.add_argument("--train-years", type=float, help="o'qitish oynasi, yil (standart: klub 5, terma 8)")
     p.add_argument("--save", help="bashoratlarni CSV ga saqlash")
-    add_club(p)
+    add_source(p)
     p.set_defaults(func=cmd_backtest)
 
     p = sub.add_parser("predict", help="bitta o'yinni bashorat qilish")
     p.add_argument("home")
     p.add_argument("away")
     p.add_argument("--neutral", action="store_true", help="neytral maydon")
-    add_club(p)
+    add_source(p)
     p.set_defaults(func=cmd_predict)
 
-    p = sub.add_parser("ratings", help="Elo reyting jadvali")
+    p = sub.add_parser("ratings", help="reyting jadvali (Elo, hujum, himoya)")
     p.add_argument("--top", type=int, default=20)
     p.add_argument("--team")
-    add_club(p)
+    add_source(p)
     p.set_defaults(func=cmd_ratings)
 
     args = parser.parse_args(argv)

@@ -3,16 +3,17 @@ import pandas as pd
 import pytest
 
 from futbol import metrics
-from futbol.backtest import backtest, report
-from futbol.data import _finish, load_football_data
+from futbol.__main__ import league_of
+from futbol.backtest import backtest, backtest_leagues, report, value_bets
+from futbol.data import _finish, load_club, load_football_data
 from futbol.elo import EloModel, OrderedLogit
 from futbol.poisson import DixonColes
 
 
-def synthetic_league(n_teams=10, seasons=4, seed=0, strengths=None):
+def synthetic_league(n_teams=10, seasons=4, seed=0, strengths=None, prefix="T", league="league"):
     """Ma'lum kuchga ega jamoalar bilan soxta liga: model shu kuchlarni qayta topishi kerak."""
     rng = np.random.default_rng(seed)
-    teams = [f"T{i}" for i in range(n_teams)]
+    teams = [f"{prefix}{i}" for i in range(n_teams)]
     if strengths is None:
         strengths = np.linspace(-0.5, 0.5, n_teams)
     rows = []
@@ -28,7 +29,7 @@ def synthetic_league(n_teams=10, seasons=4, seed=0, strengths=None):
                 day += pd.Timedelta(days=1)
     df = pd.DataFrame(rows, columns=["date", "home", "away", "hg", "ag"])
     df["neutral"] = False
-    df["tournament"] = "league"
+    df["tournament"] = league
     return _finish(df)
 
 
@@ -153,3 +154,87 @@ def test_load_football_data_csv(tmp_path):
     assert df["date"].iloc[0] == pd.Timestamp("2024-08-16")
     assert {"odds_h", "odds_d", "odds_a"} <= set(df.columns)
     assert not df["neutral"].any()
+
+
+# ------------------------------------------------------------- club data
+def test_dixon_coles_shot_blend_rewards_chance_creation():
+    """Gollari bir xil, lekin ko'p zarba qiladigan jamoa zarbalar hisobga olinsa kuchliroq chiqadi."""
+    df = synthetic_league(strengths=np.zeros(10), seasons=3)
+    rng = np.random.default_rng(1)
+    df["hst"] = rng.poisson(4, len(df)).astype(float)
+    df["ast"] = rng.poisson(4, len(df)).astype(float)
+    df.loc[df.home == "T0", "hst"] += 6
+    df.loc[df.away == "T0", "ast"] += 6
+    df["hs"] = df["hst"] + rng.poisson(6, len(df))
+    df["as_"] = df["ast"] + rng.poisson(6, len(df))
+
+    goals_only = DixonColes(xi=0.0).fit(df).ratings().set_index("team")["attack"]
+    blended_model = DixonColes(xi=0.0, shot_weight=0.5).fit(df)
+    blended = blended_model.ratings().set_index("team")["attack"]
+    assert blended_model.shot_coef[0] > 0
+    assert blended["T0"] > goals_only["T0"] + 0.1
+    assert blended["T0"] == blended.max()
+
+
+def test_report_compares_models_on_same_matches():
+    out = pd.DataFrame({"result": ["H", "D", "A"]})
+    for key in ("elo", "book"):
+        out[[f"{key}_H", f"{key}_D", f"{key}_A"]] = [[0.5, 0.3, 0.2]] * 3
+    out.loc[2, ["book_H", "book_D", "book_A"]] = np.nan
+    table = report(out)
+    assert set(table["n"]) == {2}
+
+
+def test_value_bets_profit_and_roi():
+    out = pd.DataFrame(
+        {
+            "result": ["H", "A", "D"],
+            "odds_h": [2.5, 2.5, 1.5],
+            "odds_d": [3.5, 3.5, 4.0],
+            "odds_a": [3.0, 3.0, 6.0],
+        }
+    )
+    # 1-o'yin: H ga tikiladi (0.5*2.5=1.25) va yutadi; 2-o'yin: H ga tikiladi va yutqazadi;
+    # 3-o'yin: hech qaysi natija foydali emas.
+    out[["ens_H", "ens_D", "ens_A"]] = [[0.5, 0.25, 0.25], [0.5, 0.25, 0.25], [0.6, 0.24, 0.16]]
+    vb = value_bets(out, edge=0.05)
+    assert vb == {"bets": 2, "won": 1, "profit": pytest.approx(0.5), "roi": pytest.approx(0.25)}
+
+
+def test_backtest_leagues_models_each_league_separately():
+    a = synthetic_league(prefix="A", league="L1")
+    b = synthetic_league(prefix="B", league="L2", seed=5)
+    both = pd.concat([a, b], ignore_index=True).sort_values("date", kind="stable").reset_index(drop=True)
+    kwargs = dict(start="2016-01-01", refit_days=30, train_years=3, verbose=False)
+    out = backtest_leagues(both, **kwargs)
+    alone = backtest(a, **kwargs)
+    got = out[out.tournament == "L1"]
+    assert len(out) == len(alone) + len(backtest(b, **kwargs))
+    assert np.allclose(got[["ens_H", "ens_D", "ens_A"]].to_numpy(), alone[["ens_H", "ens_D", "ens_A"]].to_numpy())
+
+
+def test_league_of_finds_shared_league():
+    a = synthetic_league(prefix="A", league="L1")
+    b = synthetic_league(prefix="B", league="L2")
+    both = pd.concat([a, b], ignore_index=True)
+    assert set(league_of(both, "A1", "A2")["tournament"]) == {"L1"}
+    assert league_of(both, "A1", "B2") is None
+
+
+def test_load_club_csv(tmp_path):
+    csv = tmp_path / "Matches.csv"
+    csv.write_text(
+        "Division,MatchDate,MatchTime,HomeTeam,AwayTeam,FTHome,FTAway,FTResult,"
+        "HomeShots,AwayShots,HomeTarget,AwayTarget,OddHome,OddDraw,OddAway\n"
+        "E0,2024-08-16,20:00:00,Man United,Fulham,1,0,H,14,10,5,2,1.6,4.2,5.5\n"
+        "SP1,2024-08-17,,Getafe,Ath Bilbao,1,1,D,,,,,2.9,3.0,2.6\n"
+        "E0,2024-08-17,,Ipswich,Liverpool,0,2,A,7,18,2,5,7.5,5.0,1.4\n"
+        "E0,2024-08-18,,Arsenal,Wolves,,,,,,,,1.25,6.5,11.0\n"
+    )
+    df = load_club(["E0"], path=csv)
+    assert list(df["result"]) == ["H", "A"]  # natijasi yo'q o'yin tashlab yuboriladi
+    assert set(df["tournament"]) == {"E0"}
+    assert df["hst"].tolist() == [5, 2]
+    assert len(load_club(None, path=csv)) == 3
+    with pytest.raises(ValueError):
+        load_club(["XX"], path=csv)

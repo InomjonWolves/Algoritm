@@ -17,31 +17,48 @@ from .elo import EloModel, OrderedLogit
 from .poisson import DixonColes
 
 
+def is_international(df: pd.DataFrame) -> bool:
+    return "Friendly" in set(df["tournament"])
+
+
 def elo_for(df: pd.DataFrame) -> EloModel:
-    """Klub ligalari (bitta turnir nomi) uchun bitta K, terma jamoalar uchun turnirga qarab K."""
-    is_club = df["tournament"].nunique() == 1 and df["tournament"].iloc[0] != "Friendly"
-    return EloModel(home_adv=60.0 if is_club else 100.0, k_override=20.0 if is_club else None)
+    """Klub ligalari uchun bitta K, terma jamoalar uchun turnir muhimligiga qarab K."""
+    if is_international(df):
+        return EloModel(home_adv=100.0)
+    return EloModel(home_adv=60.0, k_override=20.0)
 
 
 def dc_for(df: pd.DataFrame) -> DixonColes:
-    """Terma jamoalar yiliga ~10 ta o'yin o'ynaydi, shuning uchun eski o'yinlar sekinroq "unutiladi".
+    """Parametrlar test davridan OLDINGI yillardagi backtestda tanlangan.
 
-    Parametrlar 2018-2021 davridagi backtestda tanlangan (2022+ test davri bunga ta'sir qilmagan).
+    * Terma jamoalar yiliga ~10 ta o'yin o'ynaydi, shuning uchun eski o'yinlar sekin "unutiladi"
+      (2018-2021 davrida tanlangan).
+    * Klublar haftasiga o'ynaydi, tarkib tez o'zgaradi: yarim yemirilish ~8 oy, gollar bilan
+      birga zarbalar ham hisobga olinadi (top-5 liga + Championship, 2016-2021 davrida tanlangan).
     """
-    if "Friendly" in set(df["tournament"]):
+    if is_international(df):
         return DixonColes(xi=0.0006, l2=0.1)
-    return DixonColes(xi=0.0019, l2=0.3)
+    return DixonColes(xi=0.0028, l2=1.0, shot_weight=0.4)
+
+
+def default_schedule(df: pd.DataFrame) -> tuple[int, float]:
+    """(qayta o'qitish oralig'i kunlarda, o'qitish oynasi yillarda)."""
+    return (30, 8.0) if is_international(df) else (7, 5.0)
 
 
 def backtest(
     df: pd.DataFrame,
     start,
     end=None,
-    refit_days: int = 30,
-    train_years: float = 8.0,
+    refit_days: int | None = None,
+    train_years: float | None = None,
     ensemble_weight: float = 0.5,
     verbose: bool = True,
 ) -> pd.DataFrame:
+    """Bitta musobaqa (terma jamoalar bazasi yoki bitta liga) uchun walk-forward backtest."""
+    default_refit, default_years = default_schedule(df)
+    refit_days = refit_days or default_refit
+    train_years = train_years or default_years
     start = pd.Timestamp(start)
     end = pd.Timestamp(end) if end is not None else df["date"].max() + pd.Timedelta(days=1)
 
@@ -90,6 +107,20 @@ def backtest(
     return out
 
 
+def backtest_leagues(df: pd.DataFrame, start, end=None, verbose: bool = True, **kwargs) -> pd.DataFrame:
+    """Klub ma'lumotida har bir liga alohida modellanadi (jamoalar ligalar aro o'ynamaydi)."""
+    if is_international(df) or df["tournament"].nunique() == 1:
+        return backtest(df, start, end, verbose=verbose, **kwargs)
+    outs = []
+    for league, part in df.groupby("tournament", sort=False):
+        if verbose:
+            print(f"  {league}...", flush=True)
+        part = part.reset_index(drop=True)
+        if (part["date"] >= pd.Timestamp(start)).any():
+            outs.append(backtest(part, start, end, verbose=False, **kwargs))
+    return pd.concat(outs, ignore_index=True)
+
+
 MODEL_NAMES = {
     "base": "Bazaviy (faqat natijalar chastotasi)",
     "elo": "Elo + tartiblangan logit",
@@ -100,15 +131,34 @@ MODEL_NAMES = {
 
 
 def report(out: pd.DataFrame, mask=None) -> pd.DataFrame:
+    """Barcha modellar AYNI o'yinlarda solishtiriladi (koeffitsiyenti yo'q o'yinlar chiqarib tashlanadi)."""
     sub = out if mask is None else out[mask]
-    rows = {}
-    for key, title in MODEL_NAMES.items():
-        cols = [f"{key}_H", f"{key}_D", f"{key}_A"]
-        if not set(cols) <= set(sub.columns):
-            continue
-        p = sub[cols].to_numpy(float)
-        ok = np.all(np.isfinite(p), axis=1)
-        rows[title] = metrics.summary(p[ok], metrics.encode(sub["result"].to_numpy()[ok]))
-    table = pd.DataFrame(rows).T
+    keys = [k for k in MODEL_NAMES if {f"{k}_H", f"{k}_D", f"{k}_A"} <= set(sub.columns)]
+    probs = {k: sub[[f"{k}_H", f"{k}_D", f"{k}_A"]].to_numpy(float) for k in keys}
+    ok = np.all([np.all(np.isfinite(p), axis=1) for p in probs.values()], axis=0)
+    y = metrics.encode(sub["result"].to_numpy()[ok])
+    table = pd.DataFrame({MODEL_NAMES[k]: metrics.summary(probs[k][ok], y) for k in keys}).T
     table["n"] = table["n"].astype(int)
     return table
+
+
+def value_bets(out: pd.DataFrame, model: str = "ens", edge: float = 0.05) -> dict[str, float]:
+    """Model bukmekerdan yaxshiroqmi? Eng qattiq tekshiruv - pul tikish simulyatsiyasi.
+
+    Model ehtimolligi * koeffitsiyent > 1 + edge bo'lgan natijaga 1 birlik tikiladi
+    (bir o'yinda ko'pi bilan bitta tikish). ROI musbat bo'lishi uchun model bozor bilmagan
+    narsani bilishi kerak. Ko'pchilik modellarda ROI manfiy chiqadi - bu normal holat.
+    """
+    if not {"odds_h", "odds_d", "odds_a"} <= set(out.columns):
+        return {}
+    p = out[[f"{model}_H", f"{model}_D", f"{model}_A"]].to_numpy(float)
+    odds = out[["odds_h", "odds_d", "odds_a"]].to_numpy(float)
+    ok = np.all(np.isfinite(odds) & (odds > 1), axis=1)
+    p, odds, y = p[ok], odds[ok], metrics.encode(out["result"].to_numpy()[ok])
+    ev = p * odds - 1
+    pick = ev.argmax(axis=1)
+    bet = ev[np.arange(len(pick)), pick] > edge
+    won = bet & (pick == y)
+    profit = np.where(won, odds[np.arange(len(pick)), pick] - 1, -1.0)[bet].sum()
+    n = int(bet.sum())
+    return {"bets": n, "won": int(won.sum()), "profit": float(profit), "roi": float(profit / n) if n else 0.0}
