@@ -307,6 +307,9 @@ def cmd_live(args):
     while True:
         print(f"\n=== {pd.Timestamp.now(tz='UTC'):%Y-%m-%d %H:%M} UTC ===", flush=True)
         shown = live_now = 0
+        if not args.no_api and not use_api and apifootball.available():
+            use_api = True  # hisob keyinroq tiklangan bo'lishi mumkin
+            print("API-Football ulandi (haqiqiy xG va qizil kartochkalar hisobga olinadi)")
         api_live = None  # shu aylanishda bir marta so'raladi, faqat jonli o'yin bo'lsa
         for league in leagues:
             if league not in espn.SLUGS:
