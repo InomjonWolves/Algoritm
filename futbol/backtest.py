@@ -1,0 +1,114 @@
+"""Walk-forward backtest: modelni o'tmishda "jonli" sinash.
+
+Har bir davr (masalan 30 kun) uchun model faqat shu davrdan OLDINGI o'yinlarda o'qitiladi,
+keyin shu davr o'yinlari bashorat qilinadi. Bu kelajakdan ma'lumot sizib chiqishining
+(data leakage) oldini oladi - bashorat modellaridagi eng ko'p uchraydigan xato.
+"""
+
+from __future__ import annotations
+
+import sys
+
+import numpy as np
+import pandas as pd
+
+from . import metrics
+from .elo import EloModel, OrderedLogit
+from .poisson import DixonColes
+
+
+def elo_for(df: pd.DataFrame) -> EloModel:
+    """Klub ligalari (bitta turnir nomi) uchun bitta K, terma jamoalar uchun turnirga qarab K."""
+    is_club = df["tournament"].nunique() == 1 and df["tournament"].iloc[0] != "Friendly"
+    return EloModel(home_adv=60.0 if is_club else 100.0, k_override=20.0 if is_club else None)
+
+
+def dc_for(df: pd.DataFrame) -> DixonColes:
+    """Terma jamoalar yiliga ~10 ta o'yin o'ynaydi, shuning uchun eski o'yinlar sekinroq "unutiladi".
+
+    Parametrlar 2018-2021 davridagi backtestda tanlangan (2022+ test davri bunga ta'sir qilmagan).
+    """
+    if "Friendly" in set(df["tournament"]):
+        return DixonColes(xi=0.0006, l2=0.1)
+    return DixonColes(xi=0.0019, l2=0.3)
+
+
+def backtest(
+    df: pd.DataFrame,
+    start,
+    end=None,
+    refit_days: int = 30,
+    train_years: float = 8.0,
+    ensemble_weight: float = 0.5,
+    verbose: bool = True,
+) -> pd.DataFrame:
+    start = pd.Timestamp(start)
+    end = pd.Timestamp(end) if end is not None else df["date"].max() + pd.Timedelta(days=1)
+
+    y_all = metrics.encode(df["result"])
+    elo_diffs = elo_for(df).run(df)  # har bir o'yin OLDIDAGI farq
+    dc = dc_for(df)
+
+    test_mask = (df["date"] >= start) & (df["date"] < end)
+    out = df[test_mask].copy()
+    p_elo = np.zeros((len(out), 3))
+    p_dc = np.zeros((len(out), 3))
+    p_base = np.zeros((len(out), 3))
+
+    period_starts = pd.date_range(start, end, freq=f"{refit_days}D")
+    for k, t0 in enumerate(period_starts):
+        t1 = min(t0 + pd.Timedelta(days=refit_days), end)
+        in_period = ((out["date"] >= t0) & (out["date"] < t1)).to_numpy()
+        if not in_period.any():
+            continue
+        train_mask = ((df["date"] < t0) & (df["date"] >= t0 - pd.Timedelta(days=int(365.25 * train_years)))).to_numpy()
+        train = df[train_mask]
+        chunk = out[in_period]
+
+        calib = OrderedLogit().fit(elo_diffs[train_mask], y_all[train_mask])
+        p_elo[in_period] = calib.predict(elo_diffs[test_mask.to_numpy()][in_period])
+
+        dc.fit(train, ref_date=t0)
+        p_dc[in_period] = dc.predict(chunk)
+
+        p_base[in_period] = np.bincount(y_all[train_mask], minlength=3) / train_mask.sum()
+        if verbose and sys.stdout.isatty():
+            print(f"\r  davr {k + 1}/{len(period_starts)}  ({t0.date()})", end="", flush=True)
+    if verbose and sys.stdout.isatty():
+        print()
+
+    for name, p in [("base", p_base), ("elo", p_elo), ("dc", p_dc)]:
+        out[[f"{name}_H", f"{name}_D", f"{name}_A"]] = p
+    p_ens = ensemble_weight * p_elo + (1 - ensemble_weight) * p_dc
+    out[["ens_H", "ens_D", "ens_A"]] = p_ens
+    if {"odds_h", "odds_d", "odds_a"} <= set(out.columns):
+        odds = out[["odds_h", "odds_d", "odds_a"]].to_numpy(float)
+        ok = np.all(np.isfinite(odds) & (odds > 1), axis=1)
+        p_book = np.full((len(out), 3), np.nan)
+        p_book[ok] = metrics.odds_to_probs(odds[ok])
+        out[["book_H", "book_D", "book_A"]] = p_book
+    return out
+
+
+MODEL_NAMES = {
+    "base": "Bazaviy (faqat natijalar chastotasi)",
+    "elo": "Elo + tartiblangan logit",
+    "dc": "Dixon-Coles Poisson",
+    "ens": "Ansambl (Elo + Dixon-Coles)",
+    "book": "Bukmeker (taqqoslash uchun)",
+}
+
+
+def report(out: pd.DataFrame, mask=None) -> pd.DataFrame:
+    sub = out if mask is None else out[mask]
+    rows = {}
+    for key, title in MODEL_NAMES.items():
+        cols = [f"{key}_H", f"{key}_D", f"{key}_A"]
+        if not set(cols) <= set(sub.columns):
+            continue
+        p = sub[cols].to_numpy(float)
+        ok = np.all(np.isfinite(p), axis=1)
+        rows[title] = metrics.summary(p[ok], metrics.encode(sub["result"].to_numpy()[ok]))
+    table = pd.DataFrame(rows).T
+    table["n"] = table["n"].astype(int)
+    return table
