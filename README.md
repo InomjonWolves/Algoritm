@@ -43,9 +43,9 @@ APL, La Liga, Seriya A, Bundesliga va Liga 1. Bu yerda bukmeker bilan solishtirs
 | Model | To'g'ri topdi | Log loss | RPS |
 |---|---|---|---|
 | Bazaviy (faqat natijalar chastotasi) | 43.8% | 1.072 | 0.230 |
-| Elo reyting | 52.5% | 0.985 | 0.200 |
+| Elo reyting | 52.6% | 0.985 | 0.200 |
 | Dixon-Coles (gollar + zarbalar) | 52.8% | 0.986 | 0.200 |
-| **Ansambl** | **52.9%** | **0.983** | **0.1995** |
+| **Ansambl** | **53.0%** | **0.983** | **0.1995** |
 | Bukmeker (bozor o'rtachasi) | 54.1% | 0.969 | 0.1950 |
 
 Bukmeker hali biroz oldinda: u tarkiblar, jarohatlar, xG kabi bizda yo'q ma'lumotlardan
