@@ -53,6 +53,20 @@ foydalanadi. Pul tikish simulyatsiyasida model bukmekerdan 5%+ yuqori baho berga
 tikilganda ROI -16% chiqdi. Demak, model bozor bilan kelishmagan joylarda, odatda, bozor haq.
 Keyingi qadamlar shu farqni qisqartirishga qaratilgan.
 
+### Jonli sinovlar (2026-yil 2-dekabr)
+
+Modelni haqiqiy o'yinlarda, o'yin davomida sinab ko'rdik. Batafsil hisobotlar `reports/` papkasida.
+
+| O'yin | O'yin oldi bashorati | Natija | Baho |
+|---|---|---|---|
+| Real Sociedad 0:4 Real Madrid | 19% / 23% / **58%** | Real Madrid yutdi | G'olib to'g'ri topildi. Hisob topilmadi: 0:4 ehtimoli 2.9% edi |
+| Chelsea 2:1 Crystal Palace | **56%** / 23% / 21% | Chelsea yutdi | G'olib to'g'ri topildi. Hisob 3-o'rinda edi (9.9%) |
+
+Ikkala o'yinda ham g'olib to'g'ri topildi, lekin ikki o'yin hech narsani isbotlamaydi: modelning
+haqiqiy sifati yuqoridagi minglab o'yinlik backtestda o'lchanadi. Chelsea o'yinida bashorat o'yin
+boshlangandan keyin so'ralgan, shuning uchun u to'liq "oldindan" hisoblanmaydi. Buni oldini olish
+uchun bashoratlar jurnali qo'shildi (pastda, 5-bo'lim).
+
 ## O'rnatish va ishlatish
 
 ### 1. Bir martalik sozlash
@@ -74,6 +88,24 @@ python -m futbol download
 hamda top-5 liganing joriy mavsum natijalarini yuklab oladi (internet kerak, ~50 MB).
 
 Mac yoki Linux'da `python` va `pip` ishlamasa, `python3` va `pip3` deb yozing.
+
+#### Telefonda (Android, Termux)
+
+Termux'ni **F-Droid**'dan o'rnating (Google Play'dagi versiya eskirgan). Keyin:
+
+```bash
+pkg update && pkg upgrade
+pkg install python python-numpy python-scipy python-pandas git
+git clone https://github.com/InomjonWolves/Algoritm.git
+cd Algoritm
+python -m futbol download
+```
+
+`pip install -r requirements.txt` ni Termux'da **ishlatmang**: pip numpy va scipy'ni telefonda
+noldan kompilyatsiya qilishga urinadi, bu juda uzoq va ko'pincha xato bilan tugaydi. `pkg` bilan
+o'rnatilgan versiyalar yetarli. Ekran o'chganda ham `--watch` ishlashi uchun avval
+`termux-wake-lock`, ishdan keyin `termux-wake-unlock` yozing. Yangi versiya: `git pull`.
+(Termux paketlari borligi tekshirilgan, lekin dastur telefonda sinalmagan.)
 
 ### 2. Har hafta (o'yinlardan oldin)
 
@@ -164,6 +196,9 @@ export API_FOOTBALL_KEY="kalitingiz"
 python -m futbol live --league SP1 --team sociedad --watch 300
 ```
 
+Holat: bu qism haqiqiy o'yinda faqat birinchi taym davomida sinalgan (xG o'qildi va hisobga
+olindi). Qizil kartochka tuzatmasi esa haqiqiy o'yinda hali ishlatilmagan.
+
 Bitta yangilanish 2 ta so'rov sarflaydi (jonli o'yinlar + tanlangan o'yin statistikasi).
 Shuning uchun `--watch` ni 300 soniyadan kam qilmang. Bepul tarif joriy mavsum taqvimini
 bermaydi, shuning uchun so'nggi natijalar ESPN'dan olinadi. Kalit bo'lmasa, `live` faqat
@@ -188,6 +223,23 @@ python -m futbol backtest --start 2022-01-01                 # terma jamoalar
 python -m futbol backtest --league top5 --start 2022-07-01   # top-5 liga, bukmeker bilan
 python -m futbol backtest --league E0 E1 --start 2023-07-01 --save natijalar.csv
 ```
+
+### 5. Bashoratlar jurnali (modelga halol baho berish)
+
+Backtest o'tmishda sinaydi, lekin modelga ishonishning eng ishonchli yo'li: bashoratni o'yindan
+**oldin** yozib qo'yish va natija chiqqach solishtirish.
+
+```bash
+python -m futbol predict Arsenal Chelsea --save    # bashoratni data/predictions.csv ga yozadi
+python -m futbol predict Barcelona "Real Madrid" --save
+# ... o'yinlar o'ynalgach:
+python -m futbol track
+```
+
+`track` ESPN'dan natijalarni yuklab, har bir bashoratni solishtiradi va to'g'ri topish foizi, log
+loss va RPS'ni ko'rsatadi. 30 tadan ko'p o'yin to'planganda kalibrlash jadvali ham chiqadi
+("model 60% desa, haqiqatda necha foiz chiqdi"). Bir hafta davomida 30-50 ta o'yinni jurnalga
+yozish tavsiya etiladi.
 
 ### Ma'lumot manbalari
 
@@ -245,25 +297,30 @@ Professional tahlilda nima ishlamaganini bilish ham muhim:
 * Har mavsum boshida Elo reytinglarni liga o'rtachasiga yaqinlashtirish.
 * Faqat zarbalarga tayanish (100% "taxminiy xG"). Gollar bilan aralashma yaxshiroq ishladi.
 
-## Keyingi qadamlar (yo'l xaritasi)
+## Holat va keyingi qadamlar
 
-Model qanchalik yaxshilanishi asosan **ma'lumot sifatiga** bog'liq.
+**Tayyor:**
 
-- [x] Natijalar bazasi, Elo, Dixon-Coles, ansambl, backtest
-- [x] **Klub ligalari va bukmeker bilan solishtirish** (38 liga, pul tikish simulyatsiyasi)
-- [x] **Zarbalar statistikasi** Dixon-Coles modelida
-- [x] **Jonli ma'lumot va o'yin davomidagi bashorat** (ESPN)
-- [x] **Haqiqiy xG va qizil kartochkalar** jonli rejimda (API-Football)
-- [ ] **Jonli modelni tekshirish:** o'tgan o'yinlarning daqiqama-daqiqa ma'lumotida backtest,
-      o'yin oxirida gollar ko'payishini hisobga olish
-- [ ] **Haqiqiy xG ma'lumoti.** Zarba qayerdan va qanday berilganini hisobga oladi, oddiy
-      zarbalar sonidan aniqroq (manbalar: Understat, FBref, StatsBomb Open Data)
+- [x] Natijalar bazasi: terma jamoalar (1872-hozir) va 38 klub ligasi (2000-hozir)
+- [x] Elo, Dixon-Coles (gollar + zarbalar), ansambl, walk-forward backtest
+- [x] Bukmeker bilan solishtirish va pul tikish simulyatsiyasi
+- [x] Joriy mavsum natijalari (football-data.co.uk, ESPN), jamoa nomlarini avtomatik moslash
+- [x] Jonli rejim: hisob va daqiqaga qarab ehtimolliklar (ESPN), haqiqiy xG va qizil kartochkalar (API-Football)
+- [x] Bashoratlar jurnali va natijalar bilan solishtirish (`--save`, `track`)
+- [x] 27 ta avtomatik test, jonli sinov hisobotlari
+
+**Kelajakdagi yaxshilashlar** (model sifatini oshirish uchun eng muhimlari birinchi):
+
 - [ ] **Tarkib va jarohatlar.** Asosiy o'yinchining yo'qligi ehtimollikni sezilarli o'zgartiradi
+      (masalan, diskvalifikatsiya). Hozir model buni bilmaydi
+- [ ] **Haqiqiy xG tarixi.** Zarba qayerdan va qanday berilganini hisobga oladi, oddiy zarbalar
+      sonidan aniqroq (manbalar: Understat, FBref, StatsBomb Open Data)
+- [ ] **Jonli modelni backtest qilish.** Buning uchun o'tgan o'yinlarning daqiqama-daqiqa
+      ma'lumoti kerak, bizda hozir yo'q. Qizil kartochka ta'siri (30%) ham tekshirilmagan
+- [ ] **O'yin oxirida gollar ko'payishi** jonli modelda hisobga olinmaydi (Chelsea o'yinida
+      90'+4' va 90'+6' daqiqalarida ikkita gol bo'ldi)
 - [ ] **Kontekst omillari.** Dam olish kunlari, safar masofasi, murabbiy almashinuvi, turnir motivatsiyasi
-- [ ] **Mashinaviy o'rganish.** Yuqoridagi omillarni gradient boosting (LightGBM/XGBoost)
-      bilan birlashtirish
-- [ ] **Jonli kuzatuv.** Har hafta o'yindan oldin bashorat qilib yozib qo'yish va keyin
-      natija bilan solishtirish. Bu modelga ishonish uchun eng halol yo'l
+- [ ] **Mashinaviy o'rganish.** Yuqoridagi omillarni gradient boosting (LightGBM/XGBoost) bilan birlashtirish
 
 ## Professional futbol tahlilchisi bo'lish uchun nimalarni o'rganish kerak
 
@@ -290,10 +347,13 @@ futbol/
   espn.py       ESPN: so'nggi natijalar, jonli hisob, jamoa nomlarini moslash
   live.py       o'yin davomidagi (jonli) ehtimolliklar, xG va qizil kartochka tuzatmalari
   apifootball.py  API-Football: jonli xG va kartochkalar
+  tracker.py    bashoratlar jurnali va natijalar bilan solishtirish
   elo.py        Elo reyting va tartiblangan logit
   poisson.py    Dixon-Coles modeli (gollar + zarbalar)
   backtest.py   walk-forward sinov, hisobot, pul tikish simulyatsiyasi
   metrics.py    accuracy, log loss, Brier, RPS
   __main__.py   buyruq qatori
 tests/          pytest testlari (python -m pytest)
+reports/        jonli sinov hisobotlari
+data/           yuklangan ma'lumotlar va bashoratlar jurnali (git'ga qo'shilmaydi)
 ```

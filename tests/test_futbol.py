@@ -404,3 +404,31 @@ def test_apifootball_parsing_and_matching():
              {"statistics": [{"type": "expected_goals", "value": "0.38"}]}]
     assert apifootball.parse_xg(stats) == (0.09, 0.38)
     assert apifootball.parse_xg([{"statistics": []}, {"statistics": []}]) == (None, None)
+
+
+# ----------------------------------------------------------------- tracker
+def test_tracker_log_settle_and_evaluate(tmp_path):
+    from futbol import tracker
+
+    path = tmp_path / "predictions.csv"
+    base = {"league": "E0", "neutral": False, "xg_h": 1.8, "xg_a": 1.0, "data_until": "2026-12-01"}
+    tracker.log_prediction({**base, "made_at": "2026-12-02 12:00", "home": "Chelsea", "away": "Crystal Palace",
+                            "p_h": 0.56, "p_d": 0.23, "p_a": 0.21, "top_score": "1:1"}, path)
+    tracker.log_prediction({**base, "made_at": "2026-12-02 15:00", "home": "Chelsea", "away": "Crystal Palace",
+                            "p_h": 0.58, "p_d": 0.22, "p_a": 0.20, "top_score": "2:1"}, path)  # o'sha kun: yangilanadi
+    tracker.log_prediction({**base, "made_at": "2026-12-02 15:00", "home": "Arsenal", "away": "Everton",
+                            "p_h": 0.7, "p_d": 0.2, "p_a": 0.1, "top_score": "2:0"}, path)
+    preds = tracker.load(path)
+    assert len(preds) == 2 and preds.loc[preds.home == "Chelsea", "p_h"].iloc[0] == pytest.approx(0.58)
+
+    results = pd.DataFrame({"date": pd.to_datetime(["2026-12-02", "2026-11-20"]),
+                            "home": ["Chelsea", "Arsenal"], "away": ["Crystal Palace", "Everton"],
+                            "hg": [2, 3], "ag": [1, 0]})
+    settled = tracker.settle(preds, results)
+    chelsea = settled[settled.home == "Chelsea"].iloc[0]
+    assert (chelsea.hg, chelsea.ag, chelsea.result) == (2, 1, "H")
+    assert pd.isna(settled[settled.home == "Arsenal"].iloc[0]["result"])  # o'yin bashoratdan oldin o'ynalgan: sanalmaydi
+    ev = tracker.evaluate(settled)
+    assert ev["n"] == 1 and ev["accuracy"] == 1.0 and ev["exact_score"] == 1.0
+    assert ev["log_loss"] == pytest.approx(-np.log(0.58))
+    assert tracker.evaluate(settled[settled.home == "Arsenal"]) == {}

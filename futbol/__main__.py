@@ -13,6 +13,8 @@
     python -m futbol predict Uzbekistan Iran
     python -m futbol predict Spain Brazil --neutral
     python -m futbol predict Arsenal Chelsea        # liga avtomatik topiladi
+    python -m futbol predict Arsenal Chelsea --save # bashoratni jurnalga yozish
+    python -m futbol track                          # jurnaldagi bashoratlarni natijalar bilan solishtirish
     python -m futbol ratings --league E0
     python -m futbol ratings --top 20 --team Uzbekistan
 
@@ -33,7 +35,7 @@ import pandas as pd
 
 import time
 
-from . import apifootball, data, espn, live
+from . import apifootball, data, espn, live, tracker
 from .backtest import MODEL_NAMES, backtest_leagues, dc_for, default_schedule, elo_for, is_international, report, value_bets
 from .elo import OrderedLogit
 from .metrics import encode
@@ -233,8 +235,9 @@ def cmd_predict(args):
     p_elo = calib.predict(elo.diff(args.home, args.away, args.neutral))[0]
     p_dc = dc.predict_one(args.home, args.away, args.neutral)
     p = 0.5 * p_elo + 0.5 * p_dc
-    lh, la = dc.expected_goals(args.home, args.away, args.neutral)
-    m = dc.score_matrix(args.home, args.away, args.neutral)
+    # Hisoblar jadvali ansambl G/D/M ehtimolliklariga moslanadi (jonli rejim bilan bir xil).
+    lh, la = live.implied_rates(p, sum(dc.expected_goals(args.home, args.away, args.neutral)))
+    _, m = live.hda(lh, la)
 
     where = "neytral maydon" if args.neutral else f"{args.home} uyida"
     print(f"\n{args.home} - {args.away}  ({where})")
@@ -253,6 +256,58 @@ def cmd_predict(args):
     both = m[1:, 1:].sum()
     print(f"2.5 dan ko'p gol: {over25:.1%}   Ikkala jamoa gol uradi: {both:.1%}")
     print("Adolatli koeffitsiyentlar (1 X 2): " + "  ".join(f"{1 / q:.2f}" for q in p))
+
+    if args.save:
+        tracker.log_prediction(
+            {
+                "made_at": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d %H:%M"),
+                "league": "INT" if is_international(df) else df["tournament"].iloc[0],
+                "home": args.home, "away": args.away, "neutral": bool(args.neutral),
+                "p_h": round(float(p[0]), 4), "p_d": round(float(p[1]), 4), "p_a": round(float(p[2]), 4),
+                "xg_h": round(lh, 3), "xg_a": round(la, 3),
+                "top_score": f"{flat[0][1]}:{flat[0][2]}",
+                "data_until": df["date"].max().date().isoformat(),
+            }
+        )
+        print(f"\nBashorat jurnalga yozildi ({tracker.PATH.name}). Natija chiqqach: python -m futbol track")
+
+
+def cmd_track(args):
+    preds = tracker.load()
+    if preds.empty:
+        sys.exit("Jurnal bo'sh. Avval bashorat qiling: python -m futbol predict Arsenal Chelsea --save")
+    results = []
+    for league, group in preds.groupby("league"):
+        if league == "INT":
+            res = load_international()
+        else:
+            if not args.no_update:
+                espn_update(league)
+            res = load_club([league])
+        results.append(res.assign(tournament=league))
+    settled = tracker.settle(preds, pd.concat(results, ignore_index=True))
+    done = settled[settled["result"].notna()]
+    print(f"Bashoratlar: {len(settled)} ta, natijasi chiqqani: {len(done)} ta\n")
+    for r in settled.itertuples():
+        probs = f"{r.p_h:5.1%} {r.p_d:5.1%} {r.p_a:5.1%}"
+        if r.result is None or pd.isna(r.result):
+            print(f"  {str(r.made_at)[:10]}  {r.home} - {r.away}  [{probs}]  eng ehtimolli {r.top_score}  ->  kutilmoqda")
+        else:
+            best = "HDA"[int(np.argmax([r.p_h, r.p_d, r.p_a]))]
+            mark = "to'g'ri" if best == r.result else "xato"
+            print(f"  {str(r.made_at)[:10]}  {r.home} - {r.away}  [{probs}]  eng ehtimolli {r.top_score}  ->  "
+                  f"{int(r.hg)}:{int(r.ag)}  ({mark})")
+    ev = tracker.evaluate(settled)
+    if ev:
+        print(f"\nG'olibni to'g'ri topish: {ev['accuracy']:.0%}   aniq hisob: {ev['exact_score']:.0%}   "
+              f"log loss {ev['log_loss']:.3f}   RPS {ev['rps']:.3f}   (n={ev['n']})")
+        print("Taqqoslash uchun, 7180 ta top-5 liga o'yinida: to'g'ri topish 53%, log loss 0.983, RPS 0.1995.")
+        if ev["n"] < 30:
+            print("Diqqat: o'yinlar soni kam, bu raqamlarga ishonib bo'lmaydi. Kamida 30-50 ta o'yin to'plang.")
+        cal = tracker.calibration(settled)
+        if len(cal) and ev["n"] >= 30:
+            print("\nKalibrlash (model X% desa, haqiqatda necha foiz chiqdi):")
+            print(cal.to_string(float_format=lambda v: f"{v:.2f}"))
 
 
 def pct(q) -> str:
@@ -498,8 +553,13 @@ def main(argv=None):
     p.add_argument("home")
     p.add_argument("away")
     p.add_argument("--neutral", action="store_true", help="neytral maydon")
+    p.add_argument("--save", action="store_true", help="bashoratni jurnalga yozish (keyin: track)")
     add_source(p)
     p.set_defaults(func=cmd_predict)
+
+    p = sub.add_parser("track", help="jurnaldagi bashoratlarni natijalar bilan solishtirish")
+    p.add_argument("--no-update", action="store_true", help="ESPN'dan so'nggi natijalarni yuklamaslik")
+    p.set_defaults(func=cmd_track)
 
     p = sub.add_parser("live", help="jonli o'yinlar: hisob va daqiqaga qarab ehtimolliklar")
     p.add_argument("home", nargs="?", help="qo'lda rejim: uy jamoasi")
