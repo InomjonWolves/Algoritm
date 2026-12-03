@@ -151,8 +151,8 @@ def cmd_download(args):
         df = data.load_club(None, path, fresh_dir=None)
         print(f"Klub ligalari: {len(df)} ta o'yin, {df.tournament.nunique()} ta liga "
               f"({df.date.min().date()} - {df.date.max().date()}) -> {path}")
-        print("\nJoriy mavsum (football-data.co.uk):")
-        update_seasons(data.TOP5)
+        print("\nJoriy mavsum natijalari (top-5 liga):")
+        cmd_update(argparse.Namespace(league=None))
 
 
 def update_seasons(leagues: list[str]) -> None:
@@ -242,6 +242,11 @@ def cmd_predict(args):
     where = "neytral maydon" if args.neutral else f"{args.home} uyida"
     print(f"\n{args.home} - {args.away}  ({where})")
     print(f"{league_title(df)}, ma'lumot {df['date'].max().date()} gacha")
+    stale = (pd.Timestamp.today().normalize() - df["date"].max()).days
+    intl = is_international(df)
+    if stale > (45 if intl else 14):  # terma jamoalar o'yinlari kamdan-kam bo'ladi
+        cmd = "python -m futbol download international" if intl else "python -m futbol update"
+        print(f"Diqqat: ma'lumot {stale} kun eskirgan. Yangilash: {cmd}")
     print(f"Elo reyting: {elo.ratings[args.home]:.0f} vs {elo.ratings[args.away]:.0f}")
     print(f"Kutilayotgan gollar (xG): {lh:.2f} - {la:.2f}\n")
     print(f"{'':28}{'G`alaba':>10}{'Durang':>10}{'Mag`lub.':>10}")
